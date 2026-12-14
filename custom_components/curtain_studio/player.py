@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
@@ -22,7 +23,13 @@ from .transport import AckTap, UploadResult, monotonic, native_music, native_sce
 
 _LOGGER = logging.getLogger(__name__)
 
-FULL_EVERY = 20
+# A full picture (all 400 pixels, 6 messages) takes twice as long as a delta and shows as a stutter in a fast
+# animation, so only every 200 frames (~20 s at 10 fps); every job, error and new table still starts full (qvc00 fork).
+FULL_EVERY = 200
+# Entities (and so the recorder) hear about per-frame numbers at most this often; the panel hears every frame.
+STATUS_EVERY_S = 1.0
+# Frames per second = frames in the last second (one slow frame no longer swings the number on its own).
+FPS_WINDOW_S = 1.0
 UPLOAD_ATTEMPTS = 3
 EXPERIMENTS = ("pauses", "ack_log", "ack_pacing", "no_commit", "two_slot")
 _TEST_COLORS = [0, 30, 60, 90, 120, 150, 255, 15]
@@ -78,6 +85,8 @@ class CurtainEngine:
             "updated": None,
         }
         self._last_frame_at: float | None = None
+        self._frame_times: deque[float] = deque()
+        self._status_sent_at: float | None = None
         # Delta uploads only send changed pixels. A full picture goes out at the
         # start of every job and every FULL_EVERY frames, so the curtain can't
         # drift away from last_frame (power cut, Hello Fairy studio upload...).
@@ -122,10 +131,15 @@ class CurtainEngine:
         return lambda: self._listeners.discard(cb)
 
     @callback
-    def _changed(self, **values: Any) -> None:
+    def _changed(self, *, per_frame: bool = False, **values: Any) -> None:
         self.status.update(values)
         self.status["updated"] = dt_util.utcnow().isoformat()
-        async_dispatcher_send(self.hass, SIGNAL_STATUS.format(self.address))
+        # Per-frame numbers reach the entities at most once a second: at 10 fps every frame was a state write
+        # (~36,000 recorder rows an hour). Any other change goes out at once.
+        now = monotonic()
+        if not per_frame or self._status_sent_at is None or now - self._status_sent_at >= STATUS_EVERY_S:
+            self._status_sent_at = now
+            async_dispatcher_send(self.hass, SIGNAL_STATUS.format(self.address))
         for cb in list(self._listeners):
             cb()
 
@@ -206,8 +220,14 @@ class CurtainEngine:
         now = monotonic()
         fps = None
         if self._last_frame_at is not None and self.running:
-            period = now - self._last_frame_at
-            fps = round(1.0 / period, 2) if period > 0 else None
+            times = self._frame_times
+            if not times:
+                times.append(self._last_frame_at)
+            times.append(now)
+            while len(times) > 2 and now - times[1] >= FPS_WINDOW_S:
+                times.popleft()
+            span = times[-1] - times[0]
+            fps = round((len(times) - 1) / span, 2) if span > 0 else None
         self._last_frame_at = now
         avg = self.status["avg_upload_s"]
         if result.packets:
@@ -227,6 +247,7 @@ class CurtainEngine:
             avg_upload_s=round(avg, 3) if avg is not None else None,
             fps=fps,
             error=None,
+            per_frame=True,
         )
         return result
 
@@ -251,6 +272,7 @@ class CurtainEngine:
         await self.stop()
         self._stop = asyncio.Event()
         self._last_frame_at = None
+        self._frame_times.clear()
         self._full_next = True
         self.job_serial += 1
         self._changed(state="playing", job=job, origin=origin, item=item, error=None, fps=None)

@@ -2,7 +2,8 @@
 
 Sprawdza: Stop przerywa eksperyment i `speed_test` przed następną klatką (F1), zadanie, które przejęło kurtynę,
 zachowuje swój stan (F1), po `two_slot` zmiana jasności i kalibracji nie przerysowuje (F3), nowa tabela W wymusza
-pełny obraz także wtedy, gdy klatka była w drodze (F5), kolor jednolity w odcieniu zamierzonym (F6).
+pełny obraz także wtedy, gdy klatka była w drodze (F5), kolor jednolity w odcieniu zamierzonym (F6); dk.5: pełny obraz
+co FULL_EVERY klatek, liczby klatek do encji najwyżej raz na sekundę (panel co klatkę), fps z ostatniej sekundy.
 
 `player.py` importuje homeassistant i `sources.py` (szablony HA), więc podstawiamy atrapy tych modułów, a wysyłkę
 (`upload_frame`, `upload_two_slot`) zastępujemy funkcją, która zapisuje wywołania.
@@ -189,6 +190,43 @@ async def main() -> None:
     K.AKTYWNA.ustaw(K.PUNKTY_NEUTRALNE, False)
     await E3.refresh_calibration(kolor)
     sprawdz(abs(E3.link.kolory[-1][0] - 60) <= 1, f"po wyłączeniu solid kolor wysłany ponownie ({E3.link.kolory[-1][0]}°)")
+
+    # dk.5: pełny obraz co FULL_EVERY klatek (200 – rzadziej szarpie animację), nie częściej
+    sprawdz(P.FULL_EVERY == 200, f"FULL_EVERY = {P.FULL_EVERY}")
+    stary_full, P.FULL_EVERY = P.FULL_EVERY, 5
+    E4 = P.CurtainEngine(hass, Lacze(), "kurtyna 4")
+    WYSLANE.clear()
+    for n in range(8):
+        await E4.send([30] * (400 - n) + [60] * n)
+    P.FULL_EVERY = stary_full
+    sprawdz([x["delta"] for x in WYSLANE] == [False, True, True, True, True, True, False, True],
+            f"pełny na starcie, potem po {5} deltach znowu pełny ({[x['delta'] for x in WYSLANE]})")
+
+    # dk.5: encje (recorder) dostają liczby klatek najwyżej raz na sekundę, panel przy każdej klatce;
+    # fps = klatki z ostatniej sekundy
+    zegar = [1000.0]
+    sygnaly: list = []
+    stary_mono, stary_disp = P.monotonic, P.async_dispatcher_send
+    P.monotonic = lambda: zegar[0]
+    P.async_dispatcher_send = lambda *a, **k: sygnaly.append(a)
+    E5 = P.CurtainEngine(hass, Lacze(), "kurtyna 5")
+    panel: list = []
+    E5.add_listener(lambda: panel.append(1))
+    E5._task = asyncio.get_running_loop().create_future()  # udaje trwające zadanie (running)
+    for n in range(21):  # 21 klatek co 0,1 s = 2 s
+        await E5.send([30] * (400 - n) + [60] * n)
+        zegar[0] += 0.1
+    sprawdz(len(panel) == 21, f"panel: każda klatka ({len(panel)})")
+    sprawdz(2 <= len(sygnaly) <= 3, f"encje: najwyżej raz na sekundę ({len(sygnaly)} sygnały na 2 s)")
+    sprawdz(abs(E5.status["fps"] - 10) < 0.6, f"fps z ostatniej sekundy ≈ 10 ({E5.status['fps']})")
+    zegar[0] += 0.75  # jedna klatka utknęła (0,85 s zamiast 0,1)
+    await E5.send([60] * 400)
+    sprawdz(E5.status["fps"] < 4, f"utknięta klatka widać w fps ({E5.status['fps']})")
+    n = len(sygnaly)
+    E5._changed(state="idle")
+    sprawdz(len(sygnaly) == n + 1, "zmiana stanu idzie do encji od razu")
+    E5._task.cancel()
+    P.monotonic, P.async_dispatcher_send = stary_mono, stary_disp
 
 
 asyncio.run(main())
