@@ -2511,6 +2511,53 @@ class Glow(Smooth):
         return frame
 
 
+# ----------------------------------------------------------------- własne animacje (qvc00 fork)
+# Gotowe klatki z `animacje.py`, odtwarzane w kółko; czas klatki z suwaka (domyślnie 700 ms = tempo, pod które
+# rysowane są różnice między klatkami).
+FRAME_MS = Param("ms", "Frame time (ms)", "int", 700, 300, 2000)
+
+
+class _OwnAnimation(Effect):
+    animation = ""
+    params = [FRAME_MS]
+
+    def setup(self) -> None:
+        from .animacje import klatki  # noqa: PLC0415
+
+        self.frames = klatki(self.animation)
+        self.interval = self.p["ms"] / 1000
+
+    def render(self) -> Frame:
+        return list(self.frames[self.t % len(self.frames)])
+
+
+@register
+class Labirynt(_OwnAnimation):
+    id = "labirynt"
+    name = "Labirynt"
+    icon = "mdi:ghost-outline"
+    description = "Zielony glut zjada kropki w labiryncie, goni go fioletowy kleks (116 klatek)."
+    animation = "Labirynt"
+
+
+@register
+class Strzelec(_OwnAnimation):
+    id = "strzelec"
+    name = "Strzelec"
+    icon = "mdi:rocket-launch-outline"
+    description = "Statek strzela do spadających kamieni, małe wybuchy (72 klatki)."
+    animation = "Strzelec"
+
+
+@register
+class Ptak(_OwnAnimation):
+    id = "ptak"
+    name = "Ptak"
+    icon = "mdi:bird"
+    description = "Czerwony ptaszek lawiruje między kolumnami lodu (72 klatki)."
+    animation = "Ptak"
+
+
 def effect_list() -> list[dict[str, Any]]:
     return [cls.describe() for cls in EFFECTS.values()]
 
