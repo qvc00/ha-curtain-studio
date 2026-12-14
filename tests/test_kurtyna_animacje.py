@@ -61,11 +61,12 @@ for eid, nazwa in (("labirynt", "Labirynt"), ("strzelec", "Strzelec"), ("ptak", 
     wzor = A.klatki(nazwa)
     pierwsze = [ef.next() for _ in range(len(wzor) + 1)]
     sprawdz(pierwsze[:len(wzor)] == wzor and pierwsze[-1] == wzor[0], f"efekt {eid}: klatki animacji w kółko")
-    sprawdz(ef.interval == 0.7, f"efekt {eid}: 700 ms domyślnie ({ef.interval})")
+    sprawdz(ef.interval == 0.0, f"efekt {eid}: domyślnie bez pauzy ({ef.interval})")
     pierwsze[0][0] = 7
     sprawdz(E.make_effect(eid).next() == wzor[0], f"efekt {eid}: zmiana zwróconej klatki nie psuje pamięci")
 sprawdz(E.make_effect("ptak", {"ms": 400}).interval == 0.4, "ms 400 → 0,4 s")
-sprawdz(E.make_effect("ptak", {"ms": 50}).interval == 0.3, "ms poniżej 300 → 0,3 s (granica suwaka)")
+sprawdz(E.make_effect("ptak", {"ms": 50}).interval == 0.05, "ms 50 → 0,05 s")
+sprawdz(E.make_effect("ptak", {"ms": -5}).interval == 0.0, "ms poniżej 0 → 0 (granica suwaka)")
 sprawdz(len(E.preview_frames(E.make_effect("labirynt"), 30)) == 30, "podgląd panelu: 30 klatek")
 
 print()

@@ -1,7 +1,7 @@
 """Własne animacje (qvc00 fork, 2.3.0+dk.2): Labirynt, Strzelec, Ptak – rysowane z liter, odtwarzane jako efekty.
 
 Klatki w odcieniach zamierzonych (kalibrację W dokłada `transport.py` przy wysyłce). Pod Bluetooth: między kolejnymi
-klatkami (i z ostatniej do pierwszej) zmienia się najwyżej 79 pikseli; domyślnie 700 ms na klatkę. Czysty moduł (bez
+klatkami (i z ostatniej do pierwszej) zmienia się najwyżej 79 pikseli; domyślnie bez pauzy (0 ms = tak szybko, jak kurtyna przyjmie). Czysty moduł (bez
 Home Assistanta): używa go `effects.py` i narzędzie podglądu/biblioteki w repo właściciela.
 """
 
@@ -15,7 +15,7 @@ from .color import NAMED
 W = H = 20
 OFF, WHITE = 254, 255
 LIMIT_ZMIAN = 79
-MS = 700
+MS = 0
 
 Klatka = list[int]
 KOLIZJE: dict[str, list[int]] = {}  # nazwa → numery klatek z kolizją (sprawdza test)

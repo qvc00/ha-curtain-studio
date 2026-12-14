@@ -14,7 +14,7 @@ author – see `LICENSE`), based on upstream v2.3.0. Version `2.3.0+dk.N`. Chang
   ends a test or a speed test before its next frame.
 - **Own animations as effects** – Labirynt (maze), Strzelec (space shooter), Ptak (bird between ice columns):
   drawn for Bluetooth speed (≤ 79 changed pixels per frame), in the Effects tab and the light's effect list,
-  frame time slider 300–2000 ms (default 700).
+  frame time slider 0–2000 ms (default 0 = as fast as the curtain takes, like the built-in effects).
 - Tests without Home Assistant: `for t in tests/test_*.py; do python3 "$t"; done`; image comparison old vs new:
   `python3 tools/zdjecie.py PHOTO…`.
 

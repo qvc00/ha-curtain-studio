@@ -2512,9 +2512,9 @@ class Glow(Smooth):
 
 
 # ----------------------------------------------------------------- własne animacje (qvc00 fork)
-# Gotowe klatki z `animacje.py`, odtwarzane w kółko; czas klatki z suwaka (domyślnie 700 ms = tempo, pod które
-# rysowane są różnice między klatkami).
-FRAME_MS = Param("ms", "Frame time (ms)", "int", 700, 300, 2000)
+# Gotowe klatki z `animacje.py`, odtwarzane w kółko; czas klatki z suwaka (domyślnie 0 = tak szybko, jak kurtyna
+# przyjmie, jak efekty autora; na profilu max ok. 10 kl./s).
+FRAME_MS = Param("ms", "Frame time (ms, 0 = as fast as possible)", "int", 0, 0, 2000)
 
 
 class _OwnAnimation(Effect):
