@@ -16,8 +16,10 @@ from homeassistant.core import CoreState, HomeAssistant, ServiceCall, ServiceRes
 from homeassistant.exceptions import ConfigEntryError, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
+from . import calibration
 from . import protocol as proto
 from .ble import CurtainLink
 from .color import NAMED, RAINBOW, parse_color
@@ -34,16 +36,16 @@ from .const import (
 from .font import FONTS
 from .gallery import CATEGORIES
 from .library import Library
-from .player import CurtainEngine
+from .player import EXPERIMENTS, CurtainEngine
 from .render import image_to_frames, render_clock, render_marquee, render_static, validate_frame
 from .scheduler import Scheduler
 from .home import HOME_SCHEMA, action_from_service as home_action_from_service
 from .render import CLOCK_STYLES, SECONDS_MODES
 from .sources import validate_action
-from .transport import NATIVE_SCENES
+from .transport import NATIVE_SCENES, PAUSE_KEYS
 
 _LOGGER = logging.getLogger(__name__)
-VERSION = "2.3.0"
+VERSION = "2.3.0+dk.1"
 PLATFORMS = [
     Platform.BUTTON,
     Platform.LIGHT,
@@ -164,6 +166,10 @@ IMAGE_TUNING = {
     "hue_shift": vol.All(vol.Coerce(int), vol.Range(-360, 360)),
     "frame_step": vol.All(vol.Coerce(int), vol.Range(1, 20)),
     "mirror": cv.boolean,
+    # kurtyna-studio-poprawki 3B; off switch: background keep, crop false (old look: also mode photo)
+    "background": vol.In(["auto", "keep"]),
+    "crop": cv.boolean,
+    "mode": vol.In(["photo", "drawing"]),
 }
 
 
@@ -176,7 +182,7 @@ def _image_options(d: dict[str, Any]) -> dict[str, Any]:
     }
     if "white" in d:
         opts["white_sat"] = d["white"]
-    for key in ("rotate", "zoom", "pan_x", "pan_y", "hue_shift", "frame_step", "mirror"):
+    for key in ("rotate", "zoom", "pan_x", "pan_y", "hue_shift", "frame_step", "mirror", "background", "crop", "mode"):
         if key in d:
             opts[key] = d[key]
     return opts
@@ -282,6 +288,33 @@ MUSIC_SCHEMA = vol.Schema(
         vol.Optional("color", default="auto"): cv.string,
     }
 )
+# Colour calibration W (kurtyna-studio-poprawki 3A): table in .storage, changed without a restart.
+CALIBRATION_SCHEMA = vol.Schema(
+    {
+        CURTAIN: cv.string,
+        # Pairs only; the numbers are checked by calibration.normalizuj (whole bytes, no rounding, no booleans).
+        vol.Optional("points"): vol.All([vol.All(list, vol.Length(min=2, max=2))], vol.Length(min=1, max=60)),
+        vol.Optional("solid"): cv.boolean,
+        vol.Optional("reset", default=False): cv.boolean,
+        vol.Optional("raw"): vol.All([vol.Coerce(int)], vol.Length(min=400, max=400)),
+    }
+)
+# Bluetooth experiments (3C): nothing changes unless called.
+EXPERIMENT_SCHEMA = vol.Schema(
+    {
+        CURTAIN: cv.string,
+        vol.Required("test"): vol.In(list(EXPERIMENTS)),
+        vol.Optional("base", default="fast"): vol.In(list(PROFILES)),
+        vol.Optional("pauses", default=dict): vol.Schema(
+            {vol.Optional(k): vol.All(vol.Coerce(float), vol.Range(0, 5)) for k in PAUSE_KEYS}
+        ),
+        vol.Optional("frames", default=8): vol.All(vol.Coerce(int), vol.Range(2, 30)),
+        vol.Optional("delta", default=True): cv.boolean,
+        vol.Optional("frame_a"): vol.All([COLOR], vol.Length(min=400, max=400)),
+        vol.Optional("frame_b"): vol.All([COLOR], vol.Length(min=400, max=400)),
+        vol.Optional("kind", default="blink"): vol.In(["blink", "breathe"]),
+    }
+)
 SPEED_SCHEMA = vol.Schema(
     {
         CURTAIN: cv.string,
@@ -385,6 +418,70 @@ async def _register_services(hass: HomeAssistant) -> None:
         except Exception as err:
             raise HomeAssistantError(f"Speed test failed: {err}") from err
 
+    async def calibration_service(call: ServiceCall) -> ServiceResponse:
+        kal = calibration.AKTYWNA
+        d = call.data
+        raw = None
+        if "raw" in d:  # checked before anything changes: a bad call leaves the table as it was
+            try:
+                raw = validate_frame(list(d["raw"]))
+            except ValueError as err:
+                raise ServiceValidationError(str(err)) from err
+        table = bool(d.get("reset")) or "points" in d
+        old_solid = kal.solid
+        # Solid colours on show, as intended hues under the old setting (sent again below if their mapping changes).
+        colours = {key: engine.intended_colour() for key, engine in engines(hass).items()}
+        try:
+            if d.get("reset"):
+                kal.ustaw(calibration.PUNKTY_NEUTRALNE, False)
+            elif "points" in d:
+                kal.ustaw(d["points"], d.get("solid"))
+            elif "solid" in d:
+                kal.solid = bool(d["solid"])
+        except ValueError as err:
+            raise ServiceValidationError(f"Calibration points: {err}") from err
+        if table or "solid" in d:
+            await hass.data[DOMAIN]["calibration_store"].async_save(kal.jako_dane())
+            recolour = kal.solid != old_solid or (table and kal.solid)
+            for key, engine in list(engines(hass).items()):
+                colour = colours.get(key) if recolour else None
+                if not table and colour is None:
+                    continue  # only the solid flag changed and no solid colour is on show
+                try:
+                    await engine.refresh_calibration(colour)
+                except Exception as err:  # noqa: BLE001 - the table is saved; the picture follows later
+                    _LOGGER.warning("Curtain Studio: repaint after calibration failed: %s", err)
+        out: dict[str, Any] = kal.jako_dane()
+        if raw is not None:
+            engine = resolve_engine(hass, d.get("curtain"))
+            try:
+                await engine.show_raw(raw)
+            except ValueError as err:
+                raise ServiceValidationError(str(err)) from err
+            except Exception as err:
+                raise HomeAssistantError(f"Showing raw bytes failed: {err}") from err
+            out["raw"] = True
+        return out if call.return_response else None
+
+    async def experiment(call: ServiceCall) -> ServiceResponse:
+        engine = resolve_engine(hass, call.data.get("curtain"))
+        d = call.data
+        frames = {}
+        for key in ("frame_a", "frame_b"):
+            if key in d:
+                frames[key] = [0 if (c := _color(p, 254)) == RAINBOW else int(c) for p in d[key]]
+        if d["test"] == "two_slot" and len(frames) != 2:
+            raise ServiceValidationError("two_slot needs frame_a and frame_b (400 colours each)")
+        try:
+            return await engine.experiment(
+                d["test"], base=d["base"], pauses=dict(d["pauses"]), frames=d["frames"], delta=d["delta"],
+                kind=d["kind"], **frames,
+            )
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+        except Exception as err:
+            raise HomeAssistantError(f"Experiment failed: {err}") from err
+
     async def _play(call: ServiceCall, action: dict[str, Any]) -> None:
         engine = resolve_engine(hass, call.data.get("curtain"))
         try:
@@ -439,6 +536,13 @@ async def _register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(DOMAIN, "settings", settings, schema=SETTINGS_SCHEMA)
     hass.services.async_register(
         DOMAIN, "speed_test", speed_test, schema=SPEED_SCHEMA, supports_response=SupportsResponse.ONLY
+    )
+    hass.services.async_register(
+        DOMAIN, "calibration", calibration_service, schema=CALIBRATION_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN, "experiment", experiment, schema=EXPERIMENT_SCHEMA, supports_response=SupportsResponse.ONLY
     )
 
 
@@ -619,6 +723,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     scheduler = Scheduler(hass)
     await scheduler.async_load()
     data["scheduler"] = scheduler
+    store: Store = Store(hass, 1, f"{DOMAIN}.calibration")
+    data["calibration_store"] = store
+    stored = await store.async_load() or {}
+    try:
+        calibration.AKTYWNA.ustaw(stored.get("points") or calibration.PUNKTY_NEUTRALNE, bool(stored.get("solid")))
+    except (ValueError, TypeError, AttributeError) as err:
+        _LOGGER.warning("Curtain Studio: stored calibration ignored (%s), using the neutral table", err)
+        calibration.AKTYWNA.ustaw(calibration.PUNKTY_NEUTRALNE, False)
     await _register_services(hass)
     for cmd in (ws_info, ws_subscribe, ws_render, ws_convert, ws_play, *EXTRA_WS):
         websocket_api.async_register_command(hass, cmd)

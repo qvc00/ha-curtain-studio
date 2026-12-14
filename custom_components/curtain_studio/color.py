@@ -67,6 +67,26 @@ def rgb_to_byte(
     return hue_to_byte(h * 360.0)
 
 
+def _linear(c: float) -> float:
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+_LIN = [_linear(i / 255.0) for i in range(256)]
+
+
+def rgb_to_oklab(r: int, g: int, b: int) -> tuple[float, float, float]:
+    """sRGB 0-255 -> Oklab (L 0..1, a, b); perceptual lightness and chroma for picture conversion."""
+    lr, lg, lb = _LIN[r], _LIN[g], _LIN[b]
+    l_ = (0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb) ** (1 / 3)
+    m_ = (0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb) ** (1 / 3)
+    s_ = (0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb) ** (1 / 3)
+    return (
+        0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+        1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+        0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_,
+    )
+
+
 def parse_color(value: Any, default: int | str = WHITE) -> int | str:
     """Accept a byte, name, #rrggbb, [r,g,b], 'hNNN' (hue degrees) or 'rainbow'."""
     if value is None or value == "":

@@ -129,6 +129,25 @@ show_image:
           min: 0
           max: 1
           step: 0.05
+    mode:
+      name: Kind of picture
+      description: photo, or drawing (dark lines on light paper glow).
+      default: photo
+      selector:
+        select:
+          options: [photo, drawing]
+    background:
+      name: Background
+      description: auto removes a plain background (white wall, studio photo); keep leaves it.
+      default: auto
+      selector:
+        select:
+          options: [auto, keep]
+    crop:
+      name: Crop to the object
+      default: true
+      selector:
+        boolean:
     loops:
       name: Repeats for animations (0 = forever)
       default: 0
@@ -373,6 +392,90 @@ speed_test:
       default: false
       selector:
         boolean:
+
+calibration:
+  name: Colour calibration
+  description: >-
+    Read or change the LED hue table W (intended hue byte -> LED byte, applied only when sending). No fields = read.
+    reset = neutral table (undo). raw = show 400 LED bytes as they are, without W (calibration ladder).
+  fields:
+    curtain:
+      name: Curtain
+      selector:
+        text:
+    points:
+      name: Points
+      description: "List of [intended, led] pairs of whole numbers, e.g. [[0, 0], [30, 18], [60, 60]]. LED -20..200 (red below zero: 176 -> -4)."
+      selector:
+        object:
+    solid:
+      name: Also solid colour and music
+      selector:
+        boolean:
+    reset:
+      name: Back to the neutral table
+      default: false
+      selector:
+        boolean:
+    raw:
+      name: Raw LED bytes (400)
+      selector:
+        object:
+
+experiment:
+  name: Bluetooth experiment
+  description: >-
+    Tries for faster pictures without restarts. pauses / ack_log / ack_pacing / no_commit upload numbered pictures like
+    the speed test; two_slot stores a two-picture animation in the curtain. Stop: Stop button (or any new job, colour
+    or off) ends it before the next picture, the reply says stopped; a frozen curtain: unplug it for 10 s.
+  fields:
+    curtain:
+      name: Curtain
+      selector:
+        text:
+    test:
+      name: Test
+      required: true
+      selector:
+        select:
+          options: [pauses, ack_log, ack_pacing, no_commit, two_slot]
+    base:
+      name: Base profile
+      default: fast
+      selector:
+        select:
+          options: [safe, fast, quick, turbo, max]
+    pauses:
+      name: Pause overrides (s)
+      description: "e.g. {process_delta: 0.2}; keys: init, draw, packet, process, process_delta, commit, show"
+      selector:
+        object:
+    frames:
+      name: Pictures
+      default: 8
+      selector:
+        number:
+          min: 2
+          max: 30
+    delta:
+      name: Send only changed pixels
+      default: true
+      selector:
+        boolean:
+    frame_a:
+      name: Picture A (two_slot, 400 colours)
+      selector:
+        object:
+    frame_b:
+      name: Picture B (two_slot, 400 colours)
+      selector:
+        object:
+    kind:
+      name: Animation (two_slot)
+      default: blink
+      selector:
+        select:
+          options: [blink, breathe]
 
 show_effect:
   name: Show effect

@@ -12,17 +12,43 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
 
+from . import calibration
 from .ble import CurtainLink, CurtainLinkError
 from .color import parse_color
 from .const import DEFAULT_PROFILE, PROFILES, SIGNAL_STATUS
-from .render import Frame, blank, render_static
+from .render import Frame, blank, render_static, validate_frame
 from .sources import Show, action_source, library
-from .transport import UploadResult, monotonic, native_music, native_scene, upload_frame
+from .transport import AckTap, UploadResult, monotonic, native_music, native_scene, upload_frame, upload_two_slot
 
 _LOGGER = logging.getLogger(__name__)
 
 FULL_EVERY = 20
 UPLOAD_ATTEMPTS = 3
+EXPERIMENTS = ("pauses", "ack_log", "ack_pacing", "no_commit", "two_slot")
+_TEST_COLORS = [0, 30, 60, 90, 120, 150, 255, 15]
+
+
+def _test_frame(n: int) -> Frame:
+    """Number n on a white border that never changes (speed test, experiments)."""
+    page = render_static(str(n), font="normal", color=_TEST_COLORS[(n - 1) % len(_TEST_COLORS)], scale=2)[0]
+    # In delta mode the border only stays lit if the curtain keeps the lights that were not re-sent.
+    for i in range(20):
+        page[i] = page[380 + i] = page[i * 20] = page[i * 20 + 19] = 255
+    return page
+
+
+def _timing(durations: list[float]) -> dict[str, Any]:
+    """Frame times of a test; a test stopped before its first frame has none."""
+    if not durations:
+        return {"frames": 0, "avg_s": None, "min_s": None, "max_s": None, "fps": None}
+    avg = sum(durations) / len(durations)
+    return {
+        "frames": len(durations),
+        "avg_s": round(avg, 3),
+        "min_s": round(min(durations), 3),
+        "max_s": round(max(durations), 3),
+        "fps": round(1 / avg, 2) if avg else None,
+    }
 
 
 class CurtainEngine:
@@ -63,6 +89,14 @@ class CurtainEngine:
         self._deltas_in_row = 0
         self._last_movement = "still"
         self._last_brightness = None
+        # The last picture went out raw (LED bytes, calibration W skipped): a repaint must stay raw.
+        self._last_raw = False
+        # One speed test or experiment at a time (they talk to the curtain outside the job task).
+        self._test_lock = asyncio.Lock()
+        # Set by stop() while a test runs: the test ends before its next frame (Stop button, a new job, colour, off).
+        self._test_abort = asyncio.Event()
+        # Calibration table version of the last upload: a new table forces a full picture (send()).
+        self._kal_wersja = -1
         # Bumped on every job start, so the scheduler can tell its job from a manual one.
         self.job_serial = 0
         # What the curtain shows when no job runs: "picture", "scene", "music", "color" or "off".
@@ -124,6 +158,7 @@ class CurtainEngine:
         speed: int = 50,
         delta: bool = True,
         profile: str | None = None,
+        raw: bool = False,
     ) -> UploadResult:
         # A moving picture is no longer where last_frame says.
         moving = self._last_movement != "still" or movement != "still"
@@ -137,6 +172,8 @@ class CurtainEngine:
             delta = False
         clear = moving or self._clear_next
         for attempt in range(1, UPLOAD_ATTEMPTS + 1):
+            # W is applied inside upload_frame before its first await, so this is the table the frame goes out with.
+            wersja = calibration.AKTYWNA.wersja
             try:
                 result = await upload_frame(
                     self.link,
@@ -146,8 +183,10 @@ class CurtainEngine:
                     speed=speed,
                     brightness=self.brightness,
                     previous=self.last_frame,
-                    delta=delta,
+                    # Unchanged pixels keep the LED bytes of the table they were sent with: a new table = full picture.
+                    delta=delta and raw == self._last_raw and (raw or wersja == self._kal_wersja),
                     clear=clear,
+                    raw=raw,
                 )
                 break
             except CurtainLinkError as err:
@@ -174,6 +213,8 @@ class CurtainEngine:
         if result.packets:
             avg = result.seconds if avg is None else avg * 0.7 + result.seconds * 0.3
         self.last_frame = list(frame)
+        self._last_raw = raw
+        self._kal_wersja = wersja
         self._full_next = False
         self._clear_next = False
         self._deltas_in_row = self._deltas_in_row + 1 if result.delta else 0
@@ -191,6 +232,8 @@ class CurtainEngine:
 
     # -------------------------------------------------------------------- jobs
     async def stop(self) -> None:
+        if self._test_lock.locked():
+            self._test_abort.set()  # a speed test / experiment ends before its next frame
         task = self._task
         if task is None or task.done():
             return
@@ -370,6 +413,8 @@ class CurtainEngine:
             if color not in (None, "", "auto"):
                 c = parse_color(color, 0)
                 hue = 0 if not isinstance(c, int) or c > 180 else c * 2
+                if calibration.AKTYWNA.solid:
+                    hue = round(calibration.na_diode_stopnie(hue))
             await native_music(
                 self.link,
                 mode=int(action.get("mode", 1)),
@@ -410,6 +455,8 @@ class CurtainEngine:
         """Fill the whole curtain with one colour (the curtain's own colour mode)."""
         await self.stop()
         self.job_serial += 1
+        if calibration.AKTYWNA.solid:  # intended hue -> LED hue (link.state keeps the LED hue)
+            hue = calibration.na_diode_stopnie(hue)
         await self.link.set_color(hue, saturation, self.brightness)
         self._full_next = True
         self._clear_next = True
@@ -422,7 +469,7 @@ class CurtainEngine:
         """New brightness for everything, applied to what is showing now."""
         self.brightness = max(1, min(100, int(brightness)))
         self._changed()
-        if self.running:
+        if self.running or self._test_lock.locked():
             return  # the next frame carries it
         if self.showing == "color":
             state = self.link.state
@@ -430,7 +477,39 @@ class CurtainEngine:
         elif self.showing in ("scene", "music") and self._native_action:
             await self._send_native(self._native_action)
         elif self.showing == "picture":
+            await self.send(self.last_frame, movement=self._last_movement, delta=False, raw=self._last_raw)
+
+    def intended_colour(self) -> tuple[float, float] | None:
+        """The solid colour on show as an intended hue (before W) and saturation, or None."""
+        state = self.link.state
+        if self.showing != "color" or "hue" not in state:
+            return None
+        hue = float(state["hue"])  # the LED hue
+        if calibration.AKTYWNA.solid:
+            hue = calibration.z_diody_stopnie(hue)
+        return hue, float(state.get("saturation", 100))
+
+    async def refresh_calibration(self, colour: tuple[float, float] | None = None) -> None:
+        """After a new W table: a still picture is sent again in the new colours.
+
+        A playing job needs nothing: send() compares the table version, so its next frame is a full one (unchanged
+        pixels would otherwise keep the old LED bytes up to 20 deltas). ``colour``: the intended solid colour that
+        was on show before a ``solid`` change, sent again through the new setting."""
+        if self._test_lock.locked():
+            return  # a test owns the curtain; its finally forces a full picture
+        if colour is not None:
+            await self.set_color(*colour)
+        elif not self.running and self.showing == "picture" and not self._last_raw:
             await self.send(self.last_frame, movement=self._last_movement, delta=False)
+
+    async def show_raw(self, frame: Frame) -> None:
+        """Show LED bytes as they are, skipping W (calibration ladder, phase 7)."""
+        frame = validate_frame(frame)
+        await self.stop()
+        self.job_serial += 1
+        await self.send(frame, delta=False, raw=True)
+        self._full_next = True
+        self._changed(state="idle", job=None, origin="manual", item="calibration raw", error=None)
 
     async def play_frames(
         self,
@@ -485,36 +564,140 @@ class CurtainEngine:
         """Upload numbered frames back to back and report the timing."""
         if profile not in PROFILES:
             raise ValueError(f"unknown profile {profile}")
-        await self.stop()
-        colors = [0, 30, 60, 90, 120, 150, 255, 15]
-        durations: list[float] = []
-        self._full_next = True
-        self._changed(state="testing", job=f"speed test {profile}", origin="manual", item=None)
-        try:
-            for n in range(1, frames + 1):
-                page = render_static(str(n), font="normal", color=colors[(n - 1) % len(colors)], scale=2)[0]
-                # A white border that never changes: in delta mode it only stays
-                # lit if the curtain keeps the lights that were not re-sent.
-                for i in range(20):
-                    page[i] = page[380 + i] = page[i * 20] = page[i * 20 + 19] = 255
-                result = await self.send(page, profile=profile, delta=delta and n > 1)
-                durations.append(result.seconds)
-        except Exception as err:
-            self._changed(error=f"speed test {profile}: {err}")
-            raise
-        finally:
-            self._changed(state="idle", job=None)
-        avg = sum(durations) / len(durations)
+        if self._test_lock.locked():
+            raise ValueError("another speed test or experiment is running on the curtain")
+        async with self._test_lock:
+            await self.stop()
+            self._test_abort.clear()  # stop() above set it for this very test
+            self.job_serial += 1
+            serial = self.job_serial
+            durations: list[float] = []
+            self._full_next = True
+            self._changed(state="testing", job=f"speed test {profile}", origin="manual", item=None)
+            try:
+                for n in range(1, frames + 1):
+                    if self._test_abort.is_set():
+                        break  # Stop button, a new job, colour or off: end before the next frame
+                    result = await self.send(_test_frame(n), profile=profile, delta=delta and n > 1)
+                    durations.append(result.seconds)
+            except Exception as err:
+                self._changed(error=f"speed test {profile}: {err}")
+                raise
+            finally:
+                if self.job_serial == serial:  # a job that took over keeps its own status
+                    self._changed(state="idle", job=None)
         return {
             "profile": profile,
             "delta": delta,
-            "frames": len(durations),
-            "avg_s": round(avg, 3),
-            "min_s": round(min(durations), 3),
-            "max_s": round(max(durations), 3),
-            "fps": round(1 / avg, 2) if avg else None,
+            "stopped": len(durations) < frames,
+            **_timing(durations),
             "check": f"The curtain should have shown 1 to {frames}, each number clearly.",
         }
+
+    async def experiment(
+        self,
+        test: str,
+        *,
+        base: str = "fast",
+        pauses: dict[str, float] | None = None,
+        frames: int = 8,
+        delta: bool = True,
+        frame_a: list[int] | None = None,
+        frame_b: list[int] | None = None,
+        kind: str = "blink",
+    ) -> dict[str, Any]:
+        """Bluetooth tries for phase 6 without restarts (kurtyna-studio-poprawki 3C). Nothing changes unless called.
+
+        pauses / ack_log / ack_pacing / no_commit: numbered frames like speed_test with the base profile plus
+        overrides (``process_delta`` = processing pause for deltas only). two_slot: two pictures the curtain animates
+        itself. The job in flight is stopped first; stop() (Stop button, a new job, colour, off) ends the test before
+        its next frame (``stopped`` in the reply); listeners are removed in ``finally``; the next normal picture
+        is a full one with a clear."""
+        if test not in EXPERIMENTS:
+            raise ValueError(f"unknown experiment {test!r}")
+        if base not in PROFILES:
+            raise ValueError(f"unknown profile {base}")
+        if self._test_lock.locked():
+            raise ValueError("another speed test or experiment is running on the curtain")
+        async with self._test_lock:
+            await self.stop()
+            self._test_abort.clear()  # stop() above set it for this very test
+            self.job_serial += 1
+            serial = self.job_serial
+            self._changed(state="testing", job=f"experiment {test}", origin="manual", item=None, error=None)
+            tap: AckTap | None = None
+            remove = None
+            try:
+                if test == "two_slot":
+                    a = validate_frame(frame_a or [])
+                    b = validate_frame(frame_b or [])
+                    result = await upload_two_slot(self.link, a, b, kind=1 if kind == "breathe" else 0)
+                    self.last_frame = list(a)
+                    # The curtain animates by itself: a brightness change or a new W table must not repaint frame_a
+                    # (set_brightness and refresh_calibration skip "animation"); "native" forces a full next picture.
+                    self.showing = "animation"
+                    self._last_movement = "native"
+                    return {
+                        "test": test,
+                        "kind": kind,
+                        "seconds": round(result.seconds, 3),
+                        "check": "The curtain should alternate the two pictures by itself (blink or breathe).",
+                    }
+                pace = {**PROFILES[base], **(pauses or {})}
+                if test in ("ack_log", "ack_pacing"):
+                    tap = AckTap(pacing=test == "ack_pacing", log=test == "ack_log")
+                    remove = self.link.add_tap(tap.received)
+                durations: list[float] = []
+                previous: Frame | None = None
+                for n in range(1, frames + 1):
+                    if self._test_abort.is_set():
+                        break  # Stop button, a new job, colour or off: end before the next frame
+                    page = _test_frame(n)
+                    is_delta = delta and previous is not None
+                    result = await upload_frame(
+                        self.link,
+                        page,
+                        profile=pace,
+                        brightness=self.brightness,
+                        previous=previous,
+                        delta=is_delta,
+                        clear=previous is None,
+                        commit=not (test == "no_commit" and is_delta),
+                        tap=tap,
+                    )
+                    durations.append(result.seconds)
+                    previous = page
+                if previous is not None and self.job_serial == serial:
+                    self.last_frame = list(previous)
+                    self.showing = "picture"
+                    self._last_movement = "still"
+            except Exception as err:
+                self._changed(error=f"experiment {test}: {err}")
+                raise
+            finally:
+                if remove is not None:
+                    remove()
+                if tap is not None:
+                    tap.close()
+                self._full_next = True
+                self._clear_next = True
+                if self.job_serial == serial:  # a job that took over keeps its own state
+                    self._last_raw = False
+                    self._changed(state="idle", job=None)
+        out: dict[str, Any] = {
+            "test": test,
+            "base": base,
+            "pauses": pace,
+            "delta": delta,
+            "stopped": len(durations) < frames,
+            **_timing(durations),
+            "check": f"The curtain should have shown 1 to {frames}, each number clearly, border always lit.",
+        }
+        if tap is not None:
+            out["acks"] = dict(tap.acks)
+            if tap.log:
+                out["events"] = tap.events
+        return out
 
 
 def _job_name(action: dict[str, Any]) -> str:

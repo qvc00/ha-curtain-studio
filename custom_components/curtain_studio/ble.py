@@ -47,6 +47,8 @@ class CurtainLink:
         )
         self._ack_waiters: dict[int, asyncio.Future[None]] = {}
         self._reply_waiters: dict[int, asyncio.Future[bytes]] = {}
+        # Passive notification listeners (experiments, kurtyna-studio-poprawki 3C); they never consume acks.
+        self._taps: set[Callable[[bytes], None]] = set()
         self._listeners: set[Callable[[], None]] = set()
         self._unsubs: list[CALLBACK_TYPE] = []
         self._poll_task: asyncio.Task | None = None
@@ -233,6 +235,11 @@ class CurtainLink:
     @callback
     def _received(self, _char, data: bytearray) -> None:
         message = bytes(data)
+        for tap in list(self._taps):
+            try:
+                tap(message)
+            except Exception:  # noqa: BLE001 - an experiment listener must never break the link
+                _LOGGER.debug("Notification tap failed on %s", self.address, exc_info=True)
         acked = proto.is_ack(message)
         if acked is not None:
             fut = self._ack_waiters.pop(acked, None)
@@ -292,6 +299,16 @@ class CurtainLink:
     async def _read_info(self) -> None:
         reply = await self._ask(proto.info_request())
         self.info = proto.parse_info(reply)
+
+    @callback
+    def add_tap(self, tap: Callable[[bytes], None]) -> Callable[[], None]:
+        """See every notification (before ack handling); returns the remover."""
+        self._taps.add(tap)
+
+        def remove() -> None:
+            self._taps.discard(tap)
+
+        return remove
 
     # ---------------------------------------------------------- public API
     @asynccontextmanager

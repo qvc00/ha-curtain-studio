@@ -29,6 +29,9 @@ CMD_LIGHT = 0x03  # solid colour, built-in scene or music
 CMD_SCENE_SPEED = 0x0C
 CMD_PICTURE = 0xD0
 CMD_PIXELS = 0xDA
+# Two-picture animation stored in the curtain (hello_fairy_ble animation_protocol.py; only 2 slots proven).
+CMD_SLOT = 0xD7
+CMD_ANIMATION = 0xDC
 
 MODE_COLOR = 1
 MODE_SCENE = 2
@@ -156,14 +159,29 @@ def device_index(position: int) -> int:
     return x * HEIGHT + y
 
 
-def pixel_messages(pixels: dict[int, int]) -> Iterator[bytes]:
-    """DA messages for {row-major position: colour byte}, in LED order."""
+def pixel_messages(pixels: dict[int, int], slot: int = 0x01) -> Iterator[bytes]:
+    """DA messages for {row-major position: colour byte}, in LED order (slot 1 = the picture; 1/2 = animation)."""
     ordered = sorted((device_index(pos), color) for pos, color in pixels.items())
     for start in range(0, len(ordered), PIXELS_PER_MESSAGE):
-        payload = [0x01]
+        payload = [slot & 0xFF]
         for index, color in ordered[start : start + PIXELS_PER_MESSAGE]:
             payload += [*_be16(index), color]
         yield frame(CMD_PIXELS, payload)
+
+
+# Experiments (kurtyna-studio-poprawki 3C): two-picture animation kept by the curtain, byte for byte as
+# hello_fairy_ble animation_protocol.py. Do not read meaning into the D0 action bytes 07/00/02 (HFB says so).
+def d0_anim(action: int) -> bytes:
+    return frame(CMD_PICTURE, [0x05, 0x64, 0x64, action])
+
+
+def d7(slot: int, op: int) -> bytes:
+    return frame(CMD_SLOT, [slot, op])
+
+
+def dc(kind: int) -> bytes:
+    """0 = blink between the two pictures, 1 = breathe."""
+    return frame(CMD_ANIMATION, [kind])
 
 
 def whole_frame(pixels: Sequence[int]) -> dict[int, int]:

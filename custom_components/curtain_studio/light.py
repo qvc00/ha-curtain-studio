@@ -21,6 +21,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from . import calibration
 from . import protocol as proto
 from .ble import CurtainLinkError
 from .effects import effect_list
@@ -73,7 +74,10 @@ class CurtainLight(EngineEntity, LightEntity):
     def hs_color(self) -> tuple[float, float] | None:
         state = self.engine.link.state
         if state.get("mode") == proto.MODE_COLOR and "hue" in state:
-            return float(state["hue"]), float(state.get("saturation", 100))
+            hue = float(state["hue"])  # the LED hue; with solid calibration report the intended one
+            if calibration.AKTYWNA.solid:
+                hue = calibration.z_diody_stopnie(hue)
+            return hue, float(state.get("saturation", 100))
         return None
 
     @property

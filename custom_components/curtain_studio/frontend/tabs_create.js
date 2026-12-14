@@ -413,7 +413,7 @@ class TextTab extends Tab {
 }
 
 // ======================================================================= Image
-const IMG_DEFAULTS = { fit: "contain", rotate: "0", mirror: false, zoom: 1, pan_x: 0, pan_y: 0, saturation: 1.6, black: 0.2, white: 0.25, hue_shift: 0, frame_step: 1 };
+const IMG_DEFAULTS = { fit: "contain", rotate: "0", mirror: false, zoom: 1, pan_x: 0, pan_y: 0, saturation: 1.6, black: 0.2, white: 0.25, hue_shift: 0, frame_step: 1, mode: "photo", background: true, crop: true };
 
 class ImageTab extends Tab {
   static id = "image";
@@ -435,6 +435,9 @@ class ImageTab extends Tab {
         <div class="row" id="im_info"></div>
         <h3>Framing</h3>
         <div class="field"><label>Fit</label>${segHtml("im_fit", [["contain", "Whole picture"], ["cover", "Fill"], ["stretch", "Stretch"]], "contain")}</div>
+        <div class="field"><label>Kind</label><div class="row" style="margin:0">${segHtml("im_mode", [["photo", "Photo"], ["drawing", "Drawing (lines glow)"]], "photo")}
+          <label><input type="checkbox" id="im_bg" checked> Remove plain background</label>
+          <label><input type="checkbox" id="im_crop" checked> Crop to object</label></div></div>
         <div class="field"><label>Rotate</label><div class="row" style="margin:0">${segHtml("im_rot", [["0", "0°"], ["90", "90°"], ["180", "180°"], ["270", "270°"]], "0")}
           <label><input type="checkbox" id="im_mirror"> Mirror</label></div></div>
         <div class="field"><label>Zoom</label>${rangeHtml("im_zoom", { min: 1, max: 8, step: 0.25, value: 1, unit: "×" })}</div>
@@ -489,8 +492,17 @@ class ImageTab extends Tab {
     wireControls(this.pane, (name, v) => {
       if (name === "im_fit") this.o.fit = v;
       else if (name === "im_rot") this.o.rotate = v;
+      else if (name === "im_mode") this.o.mode = v;
       else return;
       this._panRows();
+      this.reconvert();
+    });
+    this.$("#im_bg").addEventListener("change", (ev) => {
+      this.o.background = ev.target.checked;
+      this.reconvert();
+    });
+    this.$("#im_crop").addEventListener("change", (ev) => {
+      this.o.crop = ev.target.checked;
       this.reconvert();
     });
     this.$("#im_mirror").addEventListener("change", (ev) => {
@@ -529,6 +541,9 @@ class ImageTab extends Tab {
     this.o = { ...IMG_DEFAULTS };
     setSeg(this.pane, "im_fit", "contain");
     setSeg(this.pane, "im_rot", "0");
+    setSeg(this.pane, "im_mode", "photo");
+    this.$("#im_bg").checked = true;
+    this.$("#im_crop").checked = true;
     this.$("#im_mirror").checked = false;
     for (const [id, v] of [["im_zoom", 1], ["im_panx", 0], ["im_pany", 0], ["im_sat", 1.6], ["im_black", 0.2], ["im_white", 0.25], ["im_hue", 0], ["im_step", 1]]) {
       this.$(`#${id}`).value = v;
@@ -571,6 +586,9 @@ class ImageTab extends Tab {
           hue_shift: this.o.hue_shift,
           frame_step: this.o.frame_step,
           mirror: this.o.mirror,
+          mode: this.o.mode,
+          background: this.o.background ? "auto" : "keep",
+          crop: this.o.crop,
         },
         { quiet: true },
       );

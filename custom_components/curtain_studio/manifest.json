@@ -24,10 +24,10 @@
     "panel_custom",
     "websocket_api"
   ],
-  "documentation": "https://github.com/lucco669/ha-curtain-studio",
+  "documentation": "https://github.com/qvc00/ha-curtain-studio",
   "integration_type": "device",
   "iot_class": "local_push",
-  "issue_tracker": "https://github.com/lucco669/ha-curtain-studio/issues",
+  "issue_tracker": "https://github.com/qvc00/ha-curtain-studio/issues",
   "requirements": [],
-  "version": "2.3.0"
+  "version": "2.3.0+dk.1"
 }

@@ -1,3 +1,25 @@
+# Curtain Studio for Hello Fairy – qvc00 fork
+
+This is a fork of [lucco669/ha-curtain-studio](https://github.com/lucco669/ha-curtain-studio) (MIT, © the original
+author – see `LICENSE`), based on upstream v2.3.0. Version `2.3.0+dk.N`. Changes on top of upstream:
+
+- **Hue calibration (`curtain_studio.calibration`)** – a monotonic table "intended hue → LED hue" applied only right
+  before Bluetooth upload (the LEDs do not match plain HSV: byte 30 looks yellow-green). Stored in `.storage`,
+  changed without a restart; `reset: true` returns to the neutral table; `raw` shows LED bytes as they are.
+- **Better image conversion** – EXIF rotation (also phone MPO JPEGs), transparency, background removal from the edges,
+  crop to the object, dominant colour per cell (Oklab), `mode: drawing`, GIF hysteresis. Off: `background: keep`,
+  `crop: false`.
+- **Bluetooth experiments (`curtain_studio.experiment`)** – custom pauses, passive ack log, ack pacing, no-commit
+  deltas, a two-slot animation stored in the curtain. Nothing changes unless called; the Stop button (or any new job)
+  ends a test or a speed test before its next frame.
+- Tests without Home Assistant: `for t in tests/test_*.py; do python3 "$t"; done`; image comparison old vs new:
+  `python3 tools/zdjecie.py PHOTO…`.
+
+Install through the Home Assistant Marketplace (HACS) as a custom repository `qvc00/ha-curtain-studio`, category
+Integration. The original README follows.
+
+---
+
 # Curtain Studio for Hello Fairy
 
 A standalone Home Assistant integration and page for the **Hello Fairy 20×20 LED curtain** (400 pixels, Bluetooth).

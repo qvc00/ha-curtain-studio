@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import colorsys
 import io
+import logging
 import math
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from .color import RAINBOW, resolve, rgb_to_byte
-from .const import HEIGHT, OFF, PIXELS, WHITE, WIDTH
+from .color import RAINBOW, hue_to_byte, resolve, rgb_to_oklab
+from .const import HEIGHT, MAX_HUE_BYTE as MAX_HUE, OFF, PIXELS, WHITE, WIDTH
 from .font import FONTS, Font, text_mask, text_width, used_rows
 
 Frame = list[int]
+_LOGGER = logging.getLogger(__name__)
 
 
 def blank(bg: int = OFF) -> Frame:
@@ -452,6 +455,139 @@ def clock_ticks_every_second(style: str, seconds: str, now: datetime | None = No
         return countdown_parts(now, target)[0] == "minutes"
     return False
 
+# ---------------------------------------------------------------- pictures
+# Picture -> 20x20 (kurtyna-studio-poprawki 3B). Lightness and chroma come from Oklab (perceptual), the hue from HSV
+# (the intended palette is HSV: byte = hue / 2; calibration W maps it to the LEDs on the way out).
+CHROMA_SCALE = 0.2  # white_sat 0.25 x 0.2 = Oklab chroma 0.05 (x saturation) between "white" and "colour"
+LIGHT_L = 0.6  # an achromatic pixel at least this light is white, darker is off (old rule: HSV V 0.5)
+PAPER_L = 0.8  # drawing mode: light achromatic paper is off
+BG_TOLERANCE = 0.08  # Oklab distance that still counts as the background colour
+BG_SHARE = 0.6  # share of the opaque edge that must look alike before the background is removed
+OFF_WEIGHT = {"photo": 0.75, "drawing": 0.3}  # weight of off subpixels in a cell: thin lines must survive
+HYSTERESIS = 1.3  # animations: a pixel changes only when the new value scores 1.3x the old one
+WORK_SIZE = 160  # long side of the working copy (background, cropping)
+SUPERSAMPLE = 4  # 80x80 subpixels -> 20x20 cells
+_HUE_NEAR = 5  # bytes (10 degrees) that count as the same colour in a cell
+
+
+def _hue_byte(r: int, g: int, b: int) -> int:
+    return hue_to_byte(colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)[0] * 360.0)
+
+
+def _classify(
+    rgba: tuple[int, int, int, int], *, black: float, white_sat: float, saturation: float, mode: str, glow: bool
+) -> int:
+    """One (sub)pixel -> 254 off / 255 white / hue byte."""
+    r, g, b, a = rgba
+    if a < 128:
+        return OFF
+    lum, ca, cb = rgb_to_oklab(r, g, b)
+    colourful = math.hypot(ca, cb) * saturation >= white_sat * CHROMA_SCALE
+    if mode == "drawing":
+        # Dark lines on light paper become glowing lines: colour ink keeps its hue, black ink is white.
+        if colourful and lum >= 0.15:
+            return _hue_byte(r, g, b)
+        return OFF if lum >= PAPER_L else WHITE
+    if colourful and (lum >= black or glow):
+        return _hue_byte(r, g, b)
+    if glow:
+        return WHITE  # a cut-out (transparent) picture: its dark parts must not vanish
+    if lum < black:
+        return OFF
+    return WHITE if lum >= LIGHT_L else OFF
+
+
+def _hue_mean(hues: list[int]) -> int:
+    x = sum(math.cos(math.radians(h * 2)) for h in hues)
+    y = sum(math.sin(math.radians(h * 2)) for h in hues)
+    return hue_to_byte(math.degrees(math.atan2(y, x)))
+
+
+def _hue_dist(a: int, b: int) -> int:
+    d = abs(a - b) % 180
+    return min(d, 180 - d)
+
+
+def _cell(values: list[int], mode: str, previous: int | None) -> int:
+    """Winning value of one 4x4 cell: weighted majority of off / white / colour, hue from the dominant hue bin."""
+    scores: dict[int, float] = {OFF: values.count(OFF) * OFF_WEIGHT.get(mode, 0.75), WHITE: float(values.count(WHITE))}
+    hues = [v for v in values if v <= MAX_HUE]
+    hue = None
+    if hues:
+        # The most common hue (+-5 bytes) and the circular mean of those: a red/green border never averages to olive.
+        best = max(hues, key=lambda h: sum(1 for k in hues if _hue_dist(h, k) <= _HUE_NEAR))
+        hue = _hue_mean([k for k in hues if _hue_dist(best, k) <= _HUE_NEAR])
+        scores[hue] = float(len(hues))
+    priority = {OFF: 0, WHITE: 1}
+    winner = max(scores, key=lambda v: (scores[v], priority.get(v, 2)))
+    if previous is None or previous == winner:
+        return winner
+    if previous <= MAX_HUE:
+        if hue is not None and winner == hue and _hue_dist(previous, hue) <= 3:
+            return previous  # the same colour, only jitter
+        old = float(sum(1 for h in hues if _hue_dist(h, previous) <= 7))
+    else:
+        old = scores.get(previous, 0.0)
+    return previous if old > 0 and scores[winner] < HYSTERESIS * old else winner
+
+
+def _remove_background(img: Any) -> Any:
+    """Flood from the edges over pixels like the dominant edge colour (Oklab); they become transparent.
+
+    Only when at least BG_SHARE of the opaque edge looks alike (a photo with a busy edge keeps everything)."""
+    w, h = img.size
+    px = img.load()
+    edge = {(x, y) for x in range(w) for y in (0, h - 1)} | {(x, y) for y in range(h) for x in (0, w - 1)}
+    opaque = [p for p in edge if px[p][3] >= 128]
+    if len(opaque) < len(edge) * BG_SHARE:
+        return img  # the edge is already mostly transparent
+    cache: dict[tuple[int, int, int], tuple[float, float, float]] = {}
+
+    def lab(p: tuple[int, int]) -> tuple[float, float, float]:
+        rgb = px[p][:3]
+        if rgb not in cache:
+            cache[rgb] = rgb_to_oklab(*rgb)
+        return cache[rgb]
+
+    def near(a: tuple[float, float, float], b: tuple[float, float, float]) -> bool:
+        return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 <= BG_TOLERANCE**2
+
+    labs = [lab(p) for p in opaque]
+    step = max(1, len(labs) // 120)
+    best = max(labs[::step], key=lambda c: sum(1 for d in labs if near(c, d)))
+    alike = [d for d in labs if near(best, d)]
+    if len(alike) < len(opaque) * BG_SHARE:
+        return img
+    bg = tuple(sum(c[i] for c in alike) / len(alike) for i in range(3))
+    seen = set()
+    stack = [p for p in opaque if near(lab(p), bg)]
+    while stack:
+        p = stack.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        x, y = p
+        for q in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+            if 0 <= q[0] < w and 0 <= q[1] < h and q not in seen and px[q][3] >= 128 and near(lab(q), bg):
+                stack.append(q)
+    out = img.copy()
+    opx = out.load()
+    for x, y in seen:
+        r, g, b, _ = opx[x, y]
+        opx[x, y] = (r, g, b, 0)
+    return out
+
+
+def _crop_to_object(img: Any) -> Any:
+    """Crop to the opaque object with about one curtain pixel of margin."""
+    box = img.getchannel("A").point(lambda v: 255 if v >= 128 else 0).getbbox()
+    if not box:
+        return img
+    x0, y0, x1, y1 = box
+    margin = max(1, round(max(x1 - x0, y1 - y0) / (WIDTH - 2)))
+    return img.crop((max(0, x0 - margin), max(0, y0 - margin), min(img.width, x1 + margin), min(img.height, y1 + margin)))
+
+
 def image_to_frames(
     data: bytes,
     *,
@@ -467,20 +603,40 @@ def image_to_frames(
     hue_shift: int = 0,
     frame_step: int = 1,
     mirror: bool = False,
+    background: str = "auto",
+    crop: bool = True,
+    mode: str = "photo",
 ) -> list[tuple[Frame, int]]:
     """Decode a still or animated image into frames with durations (ms).
 
     rotate: 0/90/180/270 degrees clockwise. zoom >= 1 crops into the picture;
     pan_x/pan_y (-1..1) move that crop window. hue_shift turns every colour
     (degrees). frame_step keeps every Nth GIF frame (durations are summed).
+    black: Oklab lightness below which a pixel is off; white_sat: chroma
+    (x saturation) below which a light pixel is white. background "auto"
+    removes a plain background (flood from the edges), "keep" keeps it;
+    crop cuts a still picture down to the object; mode "drawing" turns dark
+    lines on light paper into glowing lines. Sources up to 40 px are taken
+    pixel by pixel (a 20x20 GIF goes 1:1); larger ones are classified on
+    80x80 subpixels and each cell takes the weighted majority.
     """
-    from PIL import Image, ImageEnhance, ImageOps, ImageSequence
+    from PIL import Image, ImageFilter, ImageOps, ImageSequence
 
     img = Image.open(io.BytesIO(data))
+    # A phone JPEG with an MPF block (a second, preview or depth picture) opens as "MPO" with 2 frames: it is a
+    # still photo, so only its first picture counts.
+    photo = img.format in ("JPEG", "MPO")
+    still = photo or getattr(img, "n_frames", 1) == 1
+    if photo:
+        img.draft("RGB", (8 * WORK_SIZE, 8 * WORK_SIZE))  # decode a phone photo at a fraction of its size
+    if still:
+        # Phone photos keep their orientation in EXIF; the result is a single-frame copy (an MPO's first picture).
+        img = ImageOps.exif_transpose(img)
     frames: list[tuple[Frame, int]] = []
     step = max(1, int(frame_step))
     pending_ms = 0
     shift = int(round((hue_shift % 360) / 2))
+    previous: Frame | None = None
     for index, src in enumerate(ImageSequence.Iterator(img)):
         duration = int(src.info.get("duration", img.info.get("duration", 100)) or 100)
         pending_ms += duration
@@ -490,39 +646,64 @@ def image_to_frames(
                 pending_ms = 0
             continue
         if len(frames) >= max_frames:
+            _LOGGER.warning("Picture has more than %s frames; the rest is dropped", max_frames)
             break
         rgba = src.convert("RGBA")
-        base = Image.new("RGBA", rgba.size, (0, 0, 0, 255))
-        base.alpha_composite(rgba)
-        rgb = base.convert("RGB")
+        glow = rgba.getchannel("A").getextrema()[0] < 128  # real transparency: dark parts must not vanish
         if rotate % 360:
-            rgb = rgb.rotate(-(rotate % 360), expand=True)
+            rgba = rgba.rotate(-(rotate % 360), expand=True)
         if mirror:
-            rgb = ImageOps.mirror(rgb)
+            rgba = ImageOps.mirror(rgba)
         if zoom and zoom > 1.0:
-            cw, ch = max(1, round(rgb.width / zoom)), max(1, round(rgb.height / zoom))
-            cx = (rgb.width - cw) / 2 * (1 + max(-1.0, min(1.0, pan_x)))
-            cy = (rgb.height - ch) / 2 * (1 + max(-1.0, min(1.0, pan_y)))
-            rgb = rgb.crop((round(cx), round(cy), round(cx) + cw, round(cy) + ch))
-        small_source = rgb.width <= 2 * WIDTH and rgb.height <= 2 * HEIGHT
-        resample = Image.Resampling.NEAREST if small_source else Image.Resampling.BOX
-        if fit == "cover":
-            pic = ImageOps.fit(rgb, (WIDTH, HEIGHT), method=resample)
-        elif fit == "stretch":
-            pic = rgb.resize((WIDTH, HEIGHT), resample)
+            cw, ch = max(1, round(rgba.width / zoom)), max(1, round(rgba.height / zoom))
+            cx = (rgba.width - cw) / 2 * (1 + max(-1.0, min(1.0, pan_x)))
+            cy = (rgba.height - ch) / 2 * (1 + max(-1.0, min(1.0, pan_y)))
+            rgba = rgba.crop((round(cx), round(cy), round(cx) + cw, round(cy) + ch))
+        small_source = rgba.width <= 2 * WIDTH and rgba.height <= 2 * HEIGHT
+        opts = {"black": black, "white_sat": white_sat, "saturation": saturation, "mode": mode, "glow": glow}
+        if small_source:
+            # Pixel art: nearest neighbour, one pixel each, no background removal (1:1).
+            size, resample = (WIDTH, HEIGHT), Image.Resampling.NEAREST
         else:
-            pic = ImageOps.contain(rgb, (WIDTH, HEIGHT), method=resample)
-            canvas = Image.new("RGB", (WIDTH, HEIGHT), (0, 0, 0))
-            canvas.paste(pic, ((WIDTH - pic.width) // 2, (HEIGHT - pic.height) // 2))
-            pic = canvas
-        if saturation and saturation != 1.0:
-            pic = ImageEnhance.Color(pic).enhance(saturation)
+            rgba.thumbnail((WORK_SIZE, WORK_SIZE), Image.Resampling.LANCZOS)
+            if background == "auto":
+                rgba = _remove_background(rgba)
+            if crop and still:
+                rgba = _crop_to_object(rgba)
+            size, resample = (WIDTH * SUPERSAMPLE, HEIGHT * SUPERSAMPLE), Image.Resampling.LANCZOS
+        if fit == "cover":
+            pic = ImageOps.fit(rgba, size, method=resample)
+        elif fit == "stretch":
+            pic = rgba.resize(size, resample)
+        else:
+            inner = ImageOps.contain(rgba, size, method=resample)
+            pic = Image.new("RGBA", size, (0, 0, 0, 0))
+            pic.paste(inner, ((size[0] - inner.width) // 2, (size[1] - inner.height) // 2))
+        if not small_source and mode == "photo":
+            alpha = pic.getchannel("A")
+            mask = alpha.point(lambda v: 255 if v >= 128 else 0)
+            rgb = pic.convert("RGB")
+            if mask.getbbox():
+                rgb = ImageOps.autocontrast(rgb, cutoff=1, mask=mask, preserve_tone=True)
+            rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.5, percent=60, threshold=2))
+            rgb.putalpha(alpha)
+            pic = rgb
         px = pic.load()
-        frame = [
-            rgb_to_byte(*px[x, y], black=black, white_sat=white_sat)
-            for y in range(HEIGHT)
-            for x in range(WIDTH)
-        ]
+        if small_source:
+            frame = [_classify(px[x, y], **opts) for y in range(HEIGHT) for x in range(WIDTH)]
+        else:
+            sub = [[_classify(px[x, y], **opts) for x in range(size[0])] for y in range(size[1])]
+            frame = []
+            for cy in range(HEIGHT):
+                for cx in range(WIDTH):
+                    values = [
+                        sub[cy * SUPERSAMPLE + j][cx * SUPERSAMPLE + i]
+                        for j in range(SUPERSAMPLE)
+                        for i in range(SUPERSAMPLE)
+                    ]
+                    prev = previous[cy * WIDTH + cx] if previous is not None else None
+                    frame.append(_cell(values, mode, prev))
+            previous = frame
         if shift:
             frame = [(p + shift) % 180 if p <= 180 else p for p in frame]
         if frames and frames[-1][0] == frame:
