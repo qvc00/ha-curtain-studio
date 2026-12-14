@@ -87,6 +87,7 @@ class EffectsTab extends Tab {
   _placeParams(scroll) {
     const grid = this.$("#ef_grid");
     const box = this.$("#ef_params");
+    if (!grid || !box) return; // the tab was re-rendered (e.g. Home Assistant restarting); a later call places it
     const tile = this.sel && !this.paramsClosed && grid.querySelector(`.tile[data-id="${this.sel.id}"]`);
     if (!tile) {
       box.classList.add("hide");

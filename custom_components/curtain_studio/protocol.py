@@ -140,8 +140,10 @@ def music(
 
 # Picture upload: D0 03 clears, D0 00 opens drawing, DA messages carry the
 # pixels, D0 04 closes drawing, then D0 <movement, brightness, speed, 1> shows it.
-def picture_step(step: int) -> bytes:
-    return frame(CMD_PICTURE, [0x00, 0x64, 0x64, step])
+# Every D0 is <movement, brightness, speed, action> (hello_fairy_ble PROTOCOL_CURTAIN.md): the steps carry the
+# brightness too – with a fixed 100 there the curtain kept full brightness whatever SHOW said (qvc00 fork, dk.3).
+def picture_step(step: int, brightness: int = 100) -> bytes:
+    return frame(CMD_PICTURE, [0x00, _clamp(brightness, 1, 100), 0x64, step])
 
 
 CLEAR = 0x03

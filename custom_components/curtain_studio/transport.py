@@ -150,8 +150,8 @@ async def upload_frame(
         if not delta and clear:
             # Clearing blanks the whole matrix (a visible blink); deltas and
             # repaints must keep the old lights.
-            await step(proto.picture_step(proto.CLEAR), pace["init"])
-        await step(proto.picture_step(proto.DRAW), pace["draw"], "begin")
+            await step(proto.picture_step(proto.CLEAR, brightness), pace["init"])
+        await step(proto.picture_step(proto.DRAW, brightness), pace["draw"], "begin")
         for number, message in enumerate(messages, 1):
             last = number == len(messages)
             await step(message, process if last else pace["packet"], "pixels" if last else None)
@@ -159,7 +159,7 @@ async def upload_frame(
             marks["pixels"] = loop.time() - started
             await asyncio.sleep(process)
         if commit:
-            await step(proto.picture_step(proto.COMMIT), pace["commit"])
+            await step(proto.picture_step(proto.COMMIT, brightness), pace["commit"])
             await step(show, pace["show"])
         seconds = loop.time() - started
     link.state.update(power=True, mode=proto.MODE_SCENE, picture=True)

@@ -118,6 +118,17 @@ async def scenariusze() -> None:
     l = Lacze()
     await T.upload_frame(l, nowy, profile=ZERO, previous=poprzedni, delta=True, commit=False)
     sprawdz(kroki(l.wyslane) == ["D0:00", "DA"], f"commit=False: bez COMMIT i SHOW ({kroki(l.wyslane)})")
+    for jasnosc, opis in ((30, "pełny obraz"), (7, "delta")):
+        l = Lacze()
+        if opis == "delta":
+            await T.upload_frame(l, nowy, profile=ZERO, previous=poprzedni, delta=True, brightness=jasnosc)
+        else:
+            await T.upload_frame(l, nowy, profile=ZERO, clear=True, brightness=jasnosc)
+        d0 = [m for m in l.wyslane if m[1] == proto.CMD_PICTURE]
+        sprawdz(len(d0) >= 3 and all(m[4] == jasnosc for m in d0),
+                f"{opis}: jasność {jasnosc} w każdym D0, też CLEAR/DRAW/COMMIT ({[m[4] for m in d0]})")
+    sprawdz(proto.picture_step(proto.DRAW).hex() == "aad00400646400" + proto.picture_step(proto.DRAW).hex()[-2:],
+            "picture_step bez jasności = dawne D0 00 64 64 00")
     l = Lacze()
     r = await T.upload_frame(l, list(poprzedni), profile=ZERO, previous=poprzedni, delta=True)
     sprawdz(l.wyslane == [] and r.packets == 0, "delta bez zmian: nic nie idzie")
