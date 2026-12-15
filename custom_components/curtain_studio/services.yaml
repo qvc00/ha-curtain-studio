@@ -506,6 +506,41 @@ show_effect:
           max: 604800
           unit_of_measurement: s
 
+play_game:
+  name: Play game
+  description: Start a game on the curtain (Snake, Bricks, Defence, Colour memory). Buttons come from the Games panel; with no press for 2 minutes the game ends and the curtain shows what it showed before.
+  fields:
+    curtain:
+      name: Curtain
+      description: Bluetooth address or Hello Fairy light entity. Empty = the first curtain.
+      selector:
+        text:
+    game:
+      name: Game
+      required: true
+      selector:
+        select:
+          options: [waz, cegly, obrona, pamiec]
+    level:
+      name: Level
+      description: latwy = slower, more lives; normalny = the usual.
+      default: normalny
+      selector:
+        select:
+          options: [latwy, normalny]
+    tempo:
+      name: Tick (ms)
+      description: 100 = the usual; 150 = slower, for a weak Bluetooth link.
+      default: 100
+      selector:
+        select:
+          options: ["100", "150"]
+    player:
+      name: Player
+      description: Name from the Games panel list; the record goes to this player. Empty = guest.
+      selector:
+        text:
+
 show_picture:
   name: Show gallery picture
   description: Show one of the built-in pictures or small animations.

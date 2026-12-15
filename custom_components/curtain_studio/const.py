@@ -20,6 +20,8 @@ STATIC_URL = "/curtain_studio_static"
 SIGNAL_STATUS = "curtain_studio_status_{}"
 # Game state (score, lives, phase) for the "Gry" panel; never through the entity status (recorder rows).
 SIGNAL_GRA = f"{DOMAIN}_gra_{{}}"
+# Players or records changed (rekordy.py, saved to .storage/curtain_studio.gry).
+SIGNAL_REKORDY = f"{DOMAIN}_rekordy"
 # A game ends by itself after this many seconds without a button press, and the curtain gets back what it showed.
 GRA_BEZCZYNNOSC_S = 120
 
