@@ -15,6 +15,9 @@ CONF_PROFILE = "profile"
 
 PANEL_URL = "curtain-studio"
 PANEL_COMPONENT = "curtain-studio-panel"
+# The "Gry" page (games): every signed-in user, no admin.
+PANEL_GRY_URL = "curtain-games"
+PANEL_GRY_COMPONENT = "curtain-studio-gry"
 STATIC_URL = "/curtain_studio_static"
 
 SIGNAL_STATUS = "curtain_studio_status_{}"

@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<!-- Makieta panelu „Gry” bez Home Assistanta: atrapa hass, stałe dane (bez danych domu).
+     cd FORK && timeout 120 python3 -m http.server 8765 --bind 127.0.0.1
+     http://127.0.0.1:8765/tools/gry_makieta.html?dotyk=1&kiosk=1&admin=1&widok=wybor
+     Parametry: dotyk=1/0 (joystick / strzałki), kiosk=1 (cały ekran, „← Wróć”), admin=1 (przycisk „Usuń”),
+     widok=wybor (bez gry: wybór gry i rekordy) albo gra (domyślnie: trwa Obrona, wynik 12). Klatka i opisy gier
+     pochodzą z gry.py (wygenerowane raz; po zmianie gier wygeneruj ponownie albo zostaw – to tylko makieta). -->
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Makieta: Gry</title>
+<style>
+  html, body { margin:0; height:100%; }
+  body { --primary-background-color:#111318; --card-background-color:#1c1f26; --secondary-background-color:#2a2e37;
+    --primary-text-color:#e6e8ec; --secondary-text-color:#9aa1ad; --primary-color:#03a9f4; --text-primary-color:#fff;
+    --divider-color:#333844; --error-color:#e53935; --app-header-background-color:#1c1f26; --app-header-text-color:#e6e8ec;
+    background: var(--primary-background-color); font-family: Roboto, "Segoe UI", sans-serif; }
+</style>
+</head>
+<body>
+<curtain-studio-gry></curtain-studio-gry>
+<script type="module">
+const q = new URLSearchParams(location.search);
+const GRY = [{"id": "waz", "name": "Wąż", "description": "Wąż zjada jabłka i rośnie. Kierunki skręcają; ogon (i ściana na normalnym) kończy grę.", "przyciski": ["gora", "dol", "lewo", "prawo", "start"]}, {"id": "cegly", "name": "Cegły", "description": "Odbijaj piłkę paletką i rozbijaj cegły. A wypuszcza piłkę, kierunki przesuwają paletkę.", "przyciski": ["lewo", "prawo", "a", "start"]}, {"id": "obrona", "name": "Obrona", "description": "Broń się przed falami kosmitów. Kierunki przesuwają działo, A strzela; osłony kruszą się.", "przyciski": ["lewo", "prawo", "a", "start"]}, {"id": "pamiec", "name": "Pamięć kolorów", "description": "Zapamiętaj, które strzałki zaświeciły, i powtórz je kierunkami. Co rundę jedna strzałka więcej.", "przyciski": ["gora", "dol", "lewo", "prawo", "start"]}];
+const KLATKA = [60, 254, 60, 254, 60, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 100, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 165, 165, 165, 254, 165, 165, 165, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 165, 254, 165, 254, 165, 254, 165, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 90, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 90, 90, 90, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 255, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 30, 254, 30, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 30, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 15, 254, 254, 254, 254, 254, 254, 254, 254, 15, 254, 254, 254, 15, 15, 254, 254, 254, 254, 254, 15, 254, 254, 254, 254, 254, 254, 254, 254, 15, 254, 254, 254, 15, 15, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 60, 60, 60, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254];
+const GRACZE = ["Gracz 1", "Gracz 2"];
+const REKORDY = {
+  obrona: { normalny: [
+    { gracz: "Gracz 2", wynik: 31, kiedy: "2026-12-14" }, { gracz: "Gracz 1", wynik: 24, kiedy: "2026-12-15" },
+    { gracz: "Gość", wynik: 9, kiedy: "2026-12-13" } ] },
+  waz: { normalny: [ { gracz: "Gracz 1", wynik: 18, kiedy: "2026-12-15" } ] },
+};
+const STAN = q.get("widok") === "wybor" ? null : {
+  gra: "obrona", nazwa: "Obrona", poziom: "normalny", tempo: 100, faza: "gra", wynik: 12, zycia: 3, etap: 2,
+  nowy_rekord: false, gracz: "Gracz 1" };
+const paczka = () => ({ stan: STAN, gracze: GRACZE, rekordy: REKORDY });
+const hass = {
+  user: { name: "Gracz 1", is_admin: q.get("admin") === "1" },
+  async callWS(msg) {
+    console.log("callWS", JSON.stringify(msg));
+    if (msg.type === "curtain_studio/gra/lista") return { gry: GRY, ...paczka() };
+    if (msg.type === "curtain_studio/gra/start") return { serial: 1 };
+    if (msg.type === "curtain_studio/gra/gracz_dodaj") return { gracze: [...GRACZE, msg.imie] };
+    return { ok: true };
+  },
+  connection: {
+    subscribeMessage(cb, msg) {
+      setTimeout(() => cb(msg.type === "curtain_studio/subscribe"
+        ? { frame: KLATKA, link: { available: true, connected: true } } : paczka()), 0);
+      return Promise.resolve(() => {});
+    },
+    sendMessage(msg) { console.log("sendMessage", JSON.stringify(msg)); },
+  },
+};
+await import("../custom_components/curtain_studio/frontend/gry.js");
+document.querySelector("curtain-studio-gry").hass = hass;
+</script>
+</body>
+</html>

@@ -31,6 +31,8 @@ from .const import (
     HF_DOMAIN,
     MOVEMENTS,
     PANEL_COMPONENT,
+    PANEL_GRY_COMPONENT,
+    PANEL_GRY_URL,
     PANEL_URL,
     PROFILES,
     SIGNAL_REKORDY,
@@ -804,14 +806,25 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await hass.http.async_register_static_paths(
         [StaticPathConfig(STATIC_URL, str(frontend_dir), False)]
     )
+    wersja = await hass.async_add_executor_job(_frontend_hash)
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=PANEL_URL,
         webcomponent_name=PANEL_COMPONENT,
-        module_url=f"{STATIC_URL}/panel.js?v={await hass.async_add_executor_job(_frontend_hash)}",
+        module_url=f"{STATIC_URL}/panel.js?v={wersja}",
         sidebar_title="Curtain Studio",
         sidebar_icon="mdi:string-lights",
         require_admin=True,
+        embed_iframe=False,
+    )
+    await panel_custom.async_register_panel(
+        hass,
+        frontend_url_path=PANEL_GRY_URL,
+        webcomponent_name=PANEL_GRY_COMPONENT,
+        module_url=f"{STATIC_URL}/gry.js?v={wersja}",
+        sidebar_title="Gry",
+        sidebar_icon="mdi:gamepad-variant",
+        require_admin=False,
         embed_iframe=False,
     )
     return True
