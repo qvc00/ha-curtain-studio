@@ -454,3 +454,199 @@ class Cegly(Gra):
         for x in range(self.px, self.px + self.dl):
             put(frame, x, HEIGHT - 1, self.PALETKA)
         put(frame, self.bx, self.by, self.PILKA)
+
+
+# =================================================================== Obrona
+# Własne kształty kosmitów (3×2, bez animacji „nóżek”), rodzaj na rząd formacji, i własne kolory.
+KSZTALTY_KOSMITOW = (("###", "#.#"), (".#.", "###"), ("#.#", ".#."))
+KOLORY_KOSMITOW = (165, 90, 30)  # różowy, turkusowy, żółty
+# Fale: x lewego piksela kosmity w rzędzie (0–2) formacji; rzędy co 3 wiersze. Własne układy.
+FALE = (
+    ((0, 4, 8, 12), (0, 4, 8, 12), (0, 4, 8, 12)),  # siatka 4 × 3
+    ((0, 4, 8, 12), (2, 6, 10), (4, 8)),  # klin
+    ((0, 4, 10, 14), (0, 4, 10, 14), (0, 4, 10, 14)),  # dwa bloki z przerwą
+)
+OSLONY_X = (2, 8, 14)  # trzy płaskie osłony 4×2 w wierszach 15–16
+KONIEC_KOSMITOW = 14  # kosmita dotyka tego wiersza = koniec gry
+
+
+@zarejestruj
+class Obrona(Gra):
+    """Działo na dole, formacja własnych kosmitów schodzi i strzela, osłony kruszą się po pikselu. Formacja
+    przesuwa się rząd po rzędzie (jeden rząd na tick), na krawędzi schodzi o wiersz i zawraca."""
+
+    id = "obrona"
+    name = "Obrona"
+    icon = "mdi:shield-half-full"
+    description = "Broń się przed falami kosmitów. Kierunki przesuwają działo, A strzela; osłony kruszą się."
+    przyciski = ("lewo", "prawo", "a", "start")
+    DZIALO, POCISK, POCISK_KOSMITY, OSLONA, ETAP = ZIELONY, WHITE, CZERWONY, 15, 100
+    PREDKOSC_POCISKU = 2  # piksele na tick
+    GORA_FORMACJI = 1  # wiersz górnego rzędu pierwszej fali (wiersz 0 = życia i fala)
+    # Ticki między krokami formacji: normalny, łatwy. Plan miał 6 i 9 przy pocisku 1 px – formacja (5 px ruchu w bok)
+    # schodziła do wiersza 14 w ok. 13 s i autopilot nie zestrzeliwał fali ani razu na 20 prób (kurtyna-gry, faza 4).
+    OKRES_FORMACJI = (8, 12)
+
+    def nowa_gra(self) -> None:
+        self.zycia = 5 if self.latwy else 3
+        self.cx = (WIDTH - 3) // 2
+        self._fala()
+
+    def _fala(self) -> None:
+        wzor = FALE[(self.etap - 1) % len(FALE)]
+        self.kosmici: list[tuple[int, int]] = [(x, w) for w, xs in enumerate(wzor) for x in xs]
+        szer = max(x for x, _ in self.kosmici) + 3
+        self.fx = (WIDTH - szer) // 2
+        self.fy = self.GORA_FORMACJI + min(self.etap - 1, 3)  # każda fala o wiersz niżej, najwyżej o 3
+        self.rx = [0, 0, 0]
+        self.ry = [0, 0, 0]
+        self.kier = 1
+        self._zabici = 0
+        self._krok_wiersz = 3  # 3 = krok skończony, czeka na okres
+        self._krok_dol = False
+        self._licznik = 0
+        self._strzal = 0
+        self.pocisk: Pole | None = None
+        self.pociski_kosmitow: list[Pole] = []
+        self.oslony: set[Pole] = {(x0 + i, y) for x0 in OSLONY_X for i in range(4) for y in (15, 16)}
+
+    # ----------------------------------------------------------- położenie
+    def pozycja(self, kosmita: tuple[int, int]) -> Pole:
+        x, w = kosmita
+        return self.fx + self.rx[w] + x, self.fy + self.ry[w] + 3 * w
+
+    def piksele(self, kosmita: tuple[int, int]):
+        x0, y0 = self.pozycja(kosmita)
+        for dy, wiersz in enumerate(KSZTALTY_KOSMITOW[kosmita[1]]):
+            for dx, z in enumerate(wiersz):
+                if z == "#":
+                    yield x0 + dx, y0 + dy
+
+    def kosmita_na(self, x: int, y: int) -> tuple[int, int] | None:
+        for k in self.kosmici:
+            if (x, y) in set(self.piksele(k)):
+                return k
+        return None
+
+    def okres(self) -> int:
+        baza = self.OKRES_FORMACJI[1 if self.latwy else 0] - (self.etap - 1) // len(FALE)  # co 3 fale szybciej
+        rzedy = len({w for _, w in self.kosmici})
+        return max(2, rzedy, baza - self._zabici // 3)
+
+    # ------------------------------------------------------------------ tick
+    def krok(self, zbocza: list[str]) -> None:
+        if "lewo" in zbocza or "lewo" in self.trzymane:
+            self.cx = max(0, self.cx - 1)
+        if "prawo" in zbocza or "prawo" in self.trzymane:
+            self.cx = min(WIDTH - 3, self.cx + 1)
+        self._ruch_formacji()
+        if self.faza != "gra":
+            return
+        if "a" in zbocza and self.pocisk is None:
+            self.pocisk = (self.cx + 1, HEIGHT - 1)
+        for _ in range(self.PREDKOSC_POCISKU):  # po pikselu, żeby pocisk nie przeskoczył kosmity ani osłony
+            if self.pocisk is None:
+                break
+            self.pocisk = (self.pocisk[0], self.pocisk[1] - 1)
+            self._ruch_pocisku()
+            if self.przejscie:
+                return
+        self._strzaly_kosmitow()
+
+    def _ruch_formacji(self) -> None:
+        self._licznik += 1
+        if self._krok_wiersz >= 3:
+            if self._licznik < self.okres():
+                return
+            self._licznik = 1
+            self._krok_wiersz = 0
+            xs = [x for k in self.kosmici for x, _ in self.piksele(k)]
+            self._krok_dol = (self.kier > 0 and max(xs) >= WIDTH - 1) or (self.kier < 0 and min(xs) <= 0)
+        rzedy = sorted({w for _, w in self.kosmici}, reverse=True)  # od dołu, jeden rząd na tick
+        while self._krok_wiersz < 3 and (2 - self._krok_wiersz) not in rzedy:
+            self._krok_wiersz += 1
+        if self._krok_wiersz >= 3:
+            return
+        w = 2 - self._krok_wiersz
+        if self._krok_dol:
+            self.ry[w] += 1
+        else:
+            self.rx[w] += self.kier
+        self._krok_wiersz += 1
+        if self._krok_wiersz >= 3:
+            for r in range(3):  # puste rzędy idą z resztą (żeby kolejne fale się nie rozjechały)
+                if r not in rzedy:
+                    self.ry[r] += 1 if self._krok_dol else 0
+                    self.rx[r] += 0 if self._krok_dol else self.kier
+            if self._krok_dol:
+                self.kier = -self.kier
+        if any(y >= KONIEC_KOSMITOW for k in self.kosmici for _, y in self.piksele(k)):
+            self.przegrana()
+
+    def _ruch_pocisku(self) -> None:
+        if self.pocisk is None:
+            return
+        x, y = self.pocisk
+        if y < 1:
+            self.pocisk = None
+            return
+        if (x, y) in self.oslony:
+            self.oslony.discard((x, y))  # osłona kruszy się od dołu
+            self.pocisk = None
+            return
+        k = self.kosmita_na(x, y)
+        if k is not None:
+            self.kosmici.remove(k)
+            self._zabici += 1
+            self.wynik += self.etap
+            self.pocisk = None
+            if not self.kosmici:
+                self.etap += 1
+                self.przejscie = True  # nowa fala rysuje się naraz
+                self._fala()
+
+    def _strzaly_kosmitow(self) -> None:
+        self._strzal += 1
+        if self._strzal >= (30 if self.latwy else 15) and self.kosmici:
+            self._strzal = 0
+            najnizsi = [k for k in self.kosmici if not any(o[0] == k[0] and o[1] > k[1] for o in self.kosmici)]
+            x0, y0 = self.pozycja(self.rng.choice(najnizsi))
+            self.pociski_kosmitow.append((x0 + 1, y0 + 2))
+        if self.t % 2:
+            return
+        nowe = []
+        for x, y in self.pociski_kosmitow:
+            y += 1
+            if (x, y) in self.oslony:
+                self.oslony.discard((x, y))  # i od góry
+                continue
+            if y == HEIGHT - 1 and self.cx <= x < self.cx + 3:
+                self._trafione_dzialo()
+                return
+            if y < HEIGHT:
+                nowe.append((x, y))
+        self.pociski_kosmitow = nowe
+
+    def _trafione_dzialo(self) -> None:
+        self.zycia -= 1
+        self.pociski_kosmitow = []
+        self.pocisk = None
+        if self.zycia <= 0:
+            self.przegrana()
+
+    def rysuj(self, frame: Frame) -> None:
+        for i in range(self.zycia):
+            put(frame, i * 2, 0, self.DZIALO)
+        for i in range(min(self.etap, 5)):
+            put(frame, WIDTH - 1 - i * 2, 0, self.ETAP)
+        for x, y in self.oslony:
+            put(frame, x, y, self.OSLONA)
+        for k in self.kosmici:
+            for x, y in self.piksele(k):
+                put(frame, x, y, KOLORY_KOSMITOW[k[1]])
+        for x, y in self.pociski_kosmitow:
+            put(frame, x, y, self.POCISK_KOSMITY)
+        if self.pocisk is not None:
+            put(frame, *self.pocisk, self.POCISK)
+        for x in range(self.cx, self.cx + 3):
+            put(frame, x, HEIGHT - 1, self.DZIALO)

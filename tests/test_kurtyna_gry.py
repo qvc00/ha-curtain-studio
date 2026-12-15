@@ -451,6 +451,91 @@ for poziom in ("normalny", "latwy"):
     sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
             f"Cegły {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, {przejscia} przejść, {partie} partii")
 
+
+# =================================================================== Obrona
+o = G.utworz_gre("obrona", seed=5)
+do_gry(o)
+sprawdz(o.zycia == 3 and len(o.kosmici) == 12 and len(o.oslony) == 24 and o.etap == 1,
+        "Obrona: 3 życia, 12 kosmitów (siatka 4 × 3), 3 osłony 4×2")
+cel = (4, 0)  # kosmita w górnym rzędzie
+x, y = o.pozycja(cel)
+o.pocisk = (x + 1, y + 2)  # pod środkiem dolnego wiersza kształtu „#.#” jest dziura → trafia wyżej
+o._licznik = -100  # formacja stoi
+tick(o, 2)
+sprawdz(cel not in o.kosmici and o.wynik == 1 and o.pocisk is None, f"trafiony kosmita znika i daje punkt ({o.wynik})")
+o.pocisk = (3, 17)
+tick(o)
+sprawdz((3, 16) not in o.oslony and (3, 15) in o.oslony and o.pocisk is None, "osłona kruszy się od dołu po pikselu")
+o.pociski_kosmitow = [(9, 14)]
+o.t = 0
+tick(o, 2)
+sprawdz((9, 15) not in o.oslony and (9, 16) in o.oslony and not o.pociski_kosmitow, "…i od góry (pocisk kosmity)")
+o.pociski_kosmitow = [(o.cx + 1, 18)]
+o.t = 0
+zycia = o.zycia
+tick(o, 2)
+sprawdz(o.zycia == zycia - 1, f"pocisk kosmity w dziale zabiera życie ({o.zycia})")
+
+o = G.utworz_gre("obrona", seed=5)
+do_gry(o)
+o.rx = [3, 3, 3]  # prawa krawędź: najdalszy piksel w kolumnie 19
+o._krok_wiersz, o._licznik = 3, 100
+ry0 = list(o.ry)
+tick(o, 3)
+sprawdz(o.ry == [r + 1 for r in ry0] and o.kier == -1 and o.rx == [3, 3, 3],
+        f"formacja na krawędzi schodzi o wiersz i zawraca ({o.ry}, kier {o.kier})")
+o._krok_wiersz, o._licznik = 3, 100
+tick(o)
+sprawdz(o.rx == [3, 3, 2], f"krok rząd po rzędzie: najpierw dolny ({o.rx})")
+tick(o, 2)
+sprawdz(o.rx == [2, 2, 2], "…potem kolejne")
+
+o = G.utworz_gre("obrona", seed=5)
+do_gry(o)
+o.ry = [5, 5, 5]  # dolny rząd kończy się w wierszu 13
+o.rx = [3, 3, 3]
+o._krok_wiersz, o._licznik = 3, 100
+tick(o)
+sprawdz(o.faza == "koniec", f"kosmita w wierszu 14 kończy grę ({o.faza})")
+
+o = G.utworz_gre("obrona", seed=5)
+do_gry(o)
+o.kosmici = [(0, 2)]
+o._licznik = -100
+x, y = o.pozycja((0, 2))
+o.pocisk = (x, y + 5)  # trafi w trzecim ticku (2 px na tick), czyli w mierzonej pętli
+poprzednia = tick(o)
+przejscia = []
+for _ in range(10):
+    klatka = tick(o)
+    przejscia.append((G.zmiany(poprzednia, klatka), o.przejscie))
+    poprzednia = klatka
+sprawdz(o.etap == 2 and len(o.kosmici) == 9 and o.fy == o.GORA_FORMACJI + 1,
+        f"zestrzelona fala → klin, o wiersz niżej ({len(o.kosmici)}, fy {o.fy})")
+sprawdz(any(p for _, p in przejscia) and all(z <= 79 for z, p in przejscia if not p),
+        f"tick nowej fali ma przejscie, kolejne ≤ 79 ({przejscia[:3]})")
+o.kosmici = [(0, 0), (4, 0), (8, 0), (12, 0), (2, 1), (6, 1), (10, 1), (4, 2), (8, 2)]
+o._zabici = 0
+okres0 = o.okres()
+o._zabici = 3
+sprawdz(o.okres() == okres0 - 1, f"mniej kosmitów = szybciej ({okres0} → {o.okres()})")
+o._zabici = 30
+sprawdz(o.okres() >= 2, "okres najmniej 2 (i nie mniej niż liczba rzędów)")
+o = G.utworz_gre("obrona", {"poziom": "latwy"}, seed=5)
+do_gry(o)
+sprawdz(o.zycia == 5 and o.okres() == 12, f"łatwy: 5 żyć, formacja co 12 ticków ({o.okres()})")
+o.pocisk, o.kosmici = (5, 18), [(0, 0)]  # pocisk 2 px na tick nie przeskakuje osłony
+o.oslony = {(5, 16)}
+tick(o)
+sprawdz(o.oslony == set() and o.pocisk is None, "pocisk 2 px na tick zatrzymuje się na pierwszej osłonie")
+ksztalty = {"".join(k) for k in G.KSZTALTY_KOSMITOW}
+sprawdz(len(ksztalty) == 3 and all(len(r) == 3 for k in G.KSZTALTY_KOSMITOW for r in k), "trzy własne kształty 3×2")
+
+for poziom in ("normalny", "latwy"):
+    najwiecej, przejscia, partie = budzet("obrona", poziom)
+    sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
+            f"Obrona {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, {przejscia} przejść, {partie} partii")
+
 print()
 if BLEDY:
     print(f"BŁĘDY: {len(BLEDY)}")
