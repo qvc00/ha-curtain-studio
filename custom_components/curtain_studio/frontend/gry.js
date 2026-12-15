@@ -1,17 +1,22 @@
-// Curtain Studio – "Gry" page (qvc00 fork, 2.3.0+dk.6): games on the curtain for every signed-in user, no admin.
+// Curtain Studio – "Gry" page (qvc00 fork, 2.3.0+dk.8): games on the curtain for every signed-in user, no admin.
 // Two views: choosing (game, level, tempo, player, records) while nothing plays, the console (live view, joystick or
 // arrows, A / B / Start, pad, keyboard) while a game runs. A game starts only with "Graj" – opening the page never
 // starts one. URL parameters: gra=<id> marks a tile, dotyk=1/0 forces the touch / computer controls, kiosk=1 with
 // powrot=<path> fills the screen and goes back after 120 s with no press.
+// Two-player games (Paletki "we dwoje"): each phone picks its side ("Moja paletka", kept on the device) and sends it
+// with every press; a game with modes (`tryby` from gra/lista) gets a "Tryb" row next to the level.
 const V = new URL(import.meta.url).search;
 const { LedGrid, STYLE, esc, BLANK, WHITE, thumb } = await import(new URL(`./ui.js${V}`, import.meta.url).href);
 
 const KLUCZ_GRACZ = "curtain_studio.gry.gracz";
 const KLUCZ_TEMPO = "curtain_studio.gry.tempo";
 const KLUCZ_POZIOM = "curtain_studio.gry.poziom";
+const KLUCZ_TRYB = "curtain_studio.gry.tryb";
+const KLUCZ_STRONA = "curtain_studio.gry.strona";
 const KIOSK_MS = 120000;
 const FAZY = { czeka: "Czeka na start", gra: "Gra", pauza: "Pauza", koniec: "Koniec" };
-const ETAP = { cegly: "Plansza", obrona: "Fala", pamiec: "Runda" };
+const ETAP = { cegly: "Plansza", obrona: "Fala", pamiec: "Runda", paletki: "Set" };
+const ULEPSZENIA = { podwojny: "Podwójny strzał", szybki: "Szybki strzał", laser: "Laser", tarcza: "Tarcza" };
 const KLAWISZE = {
   ArrowUp: "gora", ArrowDown: "dol", ArrowLeft: "lewo", ArrowRight: "prawo",
   Space: "a", KeyZ: "a", KeyX: "b", Enter: "start", NumpadEnter: "start", KeyP: "start",
@@ -44,6 +49,13 @@ const MINIATURY = {
     }
     rys(f, 9, 18, [".#.", "###"], 60);
     rys(f, 10, 11, ["#"], WHITE);
+  },
+  paletki(f) {
+    rys(f, 0, 7, ["#", "#", "#", "#"], 120);
+    rys(f, 19, 10, ["#", "#", "#", "#"], 0);
+    rys(f, 12, 9, ["#"], WHITE);
+    rys(f, 0, 0, ["#.#"], 120);
+    rys(f, 19, 0, ["#"], 0);
   },
   pamiec(f) {
     rys(f, 8, 1, ["..#..", ".###.", "#####"], 15);
@@ -153,6 +165,7 @@ table.rek tr.ja td { color: var(--primary-color); }
   :host([dotyk]) .przyciski [data-p=a] { width:min(104px, 27vw); }
   :host([dotyk]) .przyciski [data-p=b] { width:min(76px, 20vw); margin-top:0; }
 }
+.pasek .strona { display:flex; align-items:center; gap:8px; } .pasek .strona .lbl { font-size:15px; }
 .pasek .siec { font-size:13px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
 .hint.klaw { text-align:center; }
 `;
@@ -168,6 +181,8 @@ class CurtainStudioGry extends HTMLElement {
     this.wybrana = null;
     this.poziom = czytaj(KLUCZ_POZIOM, "normalny") === "latwy" ? "latwy" : "normalny";
     this.tempo = czytaj(KLUCZ_TEMPO, "100") === "150" ? 150 : 100;
+    this.tryb = czytaj(KLUCZ_TRYB, "komputer") === "dwoje" ? "dwoje" : "komputer";
+    this.strona = czytaj(KLUCZ_STRONA, "1") === "2" ? 2 : 1; // two-player games: the side of this device
     this.gracz = null; // "" = guest; null = not settled yet
     this._poOtwarciu = true; // the first package after opening / reconnecting (see _paczka)
     this._wybieram = false; // choosing another game while one runs ("Inna gra")
@@ -304,12 +319,14 @@ class CurtainStudioGry extends HTMLElement {
             <div class="opcje">
               <span class="lbl">Poziom</span>
               <div class="seg" id="poziom"><button data-v="latwy">Łatwy</button><button data-v="normalny">Normalny</button></div>
+              <span class="lbl tryb-w">Tryb</span>
+              <div class="seg tryb-w" id="tryb"><button data-v="komputer">Z komputerem</button><button data-v="dwoje">We dwoje</button></div>
               <span class="lbl">Tempo</span>
               <div class="seg" id="tempo"><button data-v="100">Zwykłe</button><button data-v="150">Wolniejsze</button></div>
-              <span class="lbl">Gracz</span>
-              <div class="gracz"><select id="gracz-w"></select><span id="usun-box"></span></div>
-              <span></span>
-              <div class="gracz"><input id="imie" maxlength="20" placeholder="Imię nowego gracza"><button class="sec" id="dodaj">Dodaj gracza</button></div>
+              <span class="lbl gracz-w">Gracz</span>
+              <div class="gracz gracz-w"><select id="gracz-w"></select><span id="usun-box"></span></div>
+              <span class="gracz-w"></span>
+              <div class="gracz gracz-w"><input id="imie" maxlength="20" placeholder="Imię nowego gracza"><button class="sec" id="dodaj">Dodaj gracza</button></div>
             </div>
             <button class="act graj" id="graj">Graj</button>
             <button class="link" id="wroc-gra" hidden style="margin-top:12px">← Wróć do trwającej gry</button>
@@ -325,7 +342,9 @@ class CurtainStudioGry extends HTMLElement {
             <span class="faza" id="faza"></span><span class="liczby" id="liczby"></span><span class="rekord" id="nowy" hidden>Nowy rekord!</span>
             <span class="siec" id="siec" title="Czas odpowiedzi Home Assistanta (ping co 5 s)"></span>
             <span class="grow"></span>
-            <div class="gracz"><span class="lbl">Gra:</span><select id="gracz-k"></select></div>
+            <div class="strona" id="strona-box" hidden><span class="lbl">Moja paletka:</span>
+              <div class="seg" id="strona"><button data-v="1">◀ Lewa</button><button data-v="2">Prawa ▶</button></div></div>
+            <div class="gracz" id="gracz-k-box"><span class="lbl">Gra:</span><select id="gracz-k"></select></div>
             <button class="sec" id="inna">Inna gra</button>
             <button class="warn" id="zakoncz">Zakończ grę</button>
           </div>
@@ -352,13 +371,19 @@ class CurtainStudioGry extends HTMLElement {
     this.ekran = new LedGrid(this.$("ekran"));
     this.mini = new LedGrid(this.$("mini"));
     this.$("wroc")?.addEventListener("click", () => this._wroc());
-    for (const id of ["poziom", "tempo"]) {
+    for (const id of ["poziom", "tempo", "tryb", "strona"]) {
       this.$(id).addEventListener("click", (ev) => {
         const b = ev.target.closest("button[data-v]");
         if (!b) return;
         if (id === "poziom") zapisz(KLUCZ_POZIOM, (this.poziom = b.dataset.v));
-        else zapisz(KLUCZ_TEMPO, String((this.tempo = Number(b.dataset.v))));
-        b.blur();
+        else if (id === "tempo") zapisz(KLUCZ_TEMPO, String((this.tempo = Number(b.dataset.v))));
+        else if (id === "tryb") zapisz(KLUCZ_TRYB, (this.tryb = b.dataset.v));
+        else if (Number(b.dataset.v) !== this.strona) {
+          this._puscWszystko(); // the old side lets go of everything before this device switches paddles
+          this.strona = Number(b.dataset.v);
+          zapisz(KLUCZ_STRONA, String(this.strona));
+        }
+        b.blur(); // arrows must steer the game, not these buttons
         this._odswiez();
       });
     }
@@ -444,9 +469,13 @@ class CurtainStudioGry extends HTMLElement {
       this.$("kafle").querySelectorAll(".tile canvas").forEach((c) => thumb(c, miniatura(c.closest(".tile").dataset.g)));
     }
     this.$("kafle").querySelectorAll(".tile").forEach((t) => t.classList.toggle("on", t.dataset.g === this.wybrana));
-    for (const [id, v] of [["poziom", this.poziom], ["tempo", String(this.tempo)]]) {
+    for (const [id, v] of [["poziom", this.poziom], ["tempo", String(this.tempo)], ["tryb", this.tryb], ["strona", String(this.strona)]]) {
       this.$(id).querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
     }
+    const maTryby = this._tryby(this.wybrana).length > 0;
+    const dwoje = maTryby && this.tryb === "dwoje";
+    this.shadowRoot.querySelectorAll(".tryb-w").forEach((e) => (e.hidden = !maTryby));
+    this.shadowRoot.querySelectorAll(".gracz-w").forEach((e) => (e.hidden = dwoje)); // two players: no records
     const opcje = [`<option value="">Gość</option>`, ...this.gracze.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`)].join("");
     for (const id of ["gracz-w", "gracz-k"]) {
       const s = this.$(id);
@@ -467,8 +496,14 @@ class CurtainStudioGry extends HTMLElement {
     const nazwa = this.gry.find((g) => g.id === id)?.name || id;
     const tytul = `Rekordy: ${esc(nazwa)}, ${poziom === "latwy" ? "łatwy" : "normalny"}`;
     this.$(gra ? "rek-tytul-k" : "rek-tytul-w").innerHTML = tytul;
-    this.$(gra ? "rek-k" : "rek-w").innerHTML = this._tabela(id, poziom, gra ? this.stan.gracz : this.gracz);
+    const bezRekordow = gra ? this.stan.rekordy === false : dwoje;
+    this.$(gra ? "rek-k" : "rek-w").innerHTML = (bezRekordow ? `<div class="hint">We dwoje wyniki nie trafiają do rekordów.</div>` : "")
+      + this._tabela(id, poziom, gra ? this.stan.gracz : this.gracz);
     if (gra) this._konsola();
+  }
+
+  _tryby(id) {
+    return this.gry.find((g) => g.id === id)?.tryby || [];
   }
 
   _tabela(gra, poziom, ja) {
@@ -485,11 +520,18 @@ class CurtainStudioGry extends HTMLElement {
   _konsola() {
     const s = this.stan;
     this.$("faza").textContent = `${s.nazwa}: ${FAZY[s.faza] || s.faza}`;
-    const liczby = [`Wynik <b>${Number(s.wynik) || 0}</b>`];
+    const liczby = Array.isArray(s.punkty)
+      ? [`Wynik <b>${Number(s.punkty[0]) || 0} : ${Number(s.punkty[1]) || 0}</b>`]
+      : [`Wynik <b>${Number(s.wynik) || 0}</b>`];
     if (s.zycia) liczby.push(`Życia <b>${Number(s.zycia)}</b>`);
-    if (ETAP[s.gra]) liczby.push(`${ETAP[s.gra]} <b>${Number(s.etap) || 1}</b>`);
+    if (ETAP[s.gra] && s.tryb !== "dwoje") liczby.push(`${ETAP[s.gra]} <b>${Number(s.etap) || 1}</b>`);
+    if (typeof s.bomby === "number") liczby.push(`Bomby <b>${s.bomby}</b>`);
+    if (ULEPSZENIA[s.ulepszenie]) liczby.push(`<b>${ULEPSZENIA[s.ulepszenie]}</b>${s.ulepszenie_s ? ` ${Number(s.ulepszenie_s)} s` : ""}`);
+    if (typeof s.boss === "number") liczby.push(`Boss <b>${s.boss} %</b>`);
     this.$("liczby").innerHTML = liczby.join("");
     this.$("nowy").hidden = !s.nowy_rekord;
+    this.$("strona-box").hidden = s.strony !== 2;
+    this.$("gracz-k-box").hidden = s.rekordy === false;
     const uzywa = new Set(this.gry.find((g) => g.id === s.gra)?.przyciski || []);
     this.shadowRoot.querySelectorAll(".ster [data-p]").forEach((b) => b.classList.toggle("nieuzywany", !uzywa.has(b.dataset.p)));
     this.$("joy").classList.toggle("nieuzywany", !["gora", "dol", "lewo", "prawo"].some((p) => uzywa.has(p)));
@@ -520,7 +562,9 @@ class CurtainStudioGry extends HTMLElement {
 
   async _graj() {
     // While a game runs this starts the new one in its place (the curtain later brings back what was on before both).
-    const w = await this._ws({ type: "curtain_studio/gra/start", gra: this.wybrana, poziom: this.poziom, tempo: this.tempo, gracz: this.gracz || null });
+    const msg = { type: "curtain_studio/gra/start", gra: this.wybrana, poziom: this.poziom, tempo: this.tempo, gracz: this.gracz || null };
+    if (this._tryby(this.wybrana).includes(this.tryb)) msg.tryb = this.tryb;
+    const w = await this._ws(msg);
     if (w) {
       this._wybieram = false;
       this._odswiez();
@@ -583,7 +627,11 @@ class CurtainStudioGry extends HTMLElement {
     const po = Object.values(this._zrodla).some((s) => s.has(przycisk));
     if (wcisniety) this._kioskZeruj();
     this.shadowRoot.querySelectorAll(`.ster [data-p="${przycisk}"]`).forEach((b) => b.classList.toggle("on", po));
-    if (przed !== po && this.stan && !this._wybieram) this._wyslij({ type: "curtain_studio/gra/wejscie", przycisk, wcisniety: po });
+    if (przed !== po && this.stan && !this._wybieram) {
+      const msg = { type: "curtain_studio/gra/wejscie", przycisk, wcisniety: po };
+      if (this.stan.strony === 2) msg.strona = this.strona; // one-player games: no side (older servers know none)
+      this._wyslij(msg);
+    }
   }
   _puscWszystko(zrodla = Object.keys(this._zrodla)) {
     for (const z of zrodla) for (const p of [...this._zrodla[z]]) this._ustaw(z, p, false);
