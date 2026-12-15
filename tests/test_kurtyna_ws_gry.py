@@ -129,6 +129,7 @@ class Silnik:
         self.wejscia: list = []
         self.graj_args = None
         self.gracz = "-"
+        self.strony: list = []
 
     def stan_gry(self):
         return self.stan
@@ -137,8 +138,9 @@ class Silnik:
         self.graj_args = (gra, kw)
         return 7
 
-    def gra_wejscie(self, p, w):
+    def gra_wejscie(self, p, w, s=1):
         self.wejscia.append((p, w))
+        self.strony.append(s)
         return self.stan is not None
 
     def zakoncz_gre(self):
@@ -183,7 +185,9 @@ async def main() -> None:
     await W.ws_gra_start(hass, con, {"id": 2, "gra": "obrona", "poziom": "latwy", "tempo": 150, "gracz": "Gracz 1"})
     sprawdz(con.wyniki.get(2) == {"serial": 7} and silnik.graj_args == ("obrona", {
         "poziom": "latwy", "tempo": 150, "przy_koncu": ("przy_koncu", "obrona", "latwy"), "origin": "page",
-        "gracz": "Gracz 1"}), f"start: serial i parametry ({silnik.graj_args})")
+        "gracz": "Gracz 1", "tryb": None}), f"start: serial i parametry ({silnik.graj_args})")
+    await W.ws_gra_start(hass, con, {"id": 21, "gra": "obrona", "poziom": "normalny", "tempo": 100, "tryb": "dwoje"})
+    sprawdz(silnik.graj_args[1]["tryb"] == "dwoje", f"start: tryb przekazany ({silnik.graj_args[1]['tryb']})")
     await W.ws_gra_start(hass, con, {"id": 3, "gra": "waz", "poziom": "normalny", "tempo": 100, "gracz": ""})
     sprawdz(silnik.graj_args[1]["gracz"] is None, "start: pusty gracz = gość (None)")
     await W.ws_gra_start(hass, con, {"id": 4, "gra": "waz", "poziom": "normalny", "tempo": 100, "curtain": "XX"})
@@ -196,6 +200,9 @@ async def main() -> None:
     W.ws_gra_wejscie(hass, con, {"id": 7, "przycisk": "lewo", "wcisniety": True, "curtain": "XX"})
     sprawdz(con.wyniki.get(6) == {"ok": True} and con.bledy.get(7, ("",))[0] == "invalid",
             "wejście w grze → ok True; nieznana kurtyna → invalid")
+    sprawdz(silnik.strony == [1, 1], f"wejście bez strony → strona 1 ({silnik.strony})")
+    W.ws_gra_wejscie(hass, con, {"id": 22, "przycisk": "gora", "wcisniety": True, "strona": 2})
+    sprawdz(con.wyniki.get(22) == {"ok": True} and silnik.strony[-1] == 2, f"wejście ze stroną 2 ({silnik.strony})")
     W.ws_gra_zakoncz(hass, con, {"id": 8})
     W.ws_gra_gracz(hass, con, {"id": 9, "gracz": None})
     sprawdz(con.wyniki.get(8) == {"ok": True} and con.wyniki.get(9) == {"ok": True} and silnik.gracz is None,

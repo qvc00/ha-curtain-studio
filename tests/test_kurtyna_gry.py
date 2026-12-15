@@ -1,4 +1,4 @@
-"""Test gier na kurtynie (`gry.py`, 2.3.0+dk.6) – bez HA.
+"""Test gier na kurtynie (`gry.py`, 2.3.0+dk.8) – bez HA.
 
 Baza gry na grze testowej `Kropka` (punkt chodzi kierunkami, A = +1 do wyniku, B = koniec partii): fazy
 czeka → gra → pauza → gra → koniec → czeka, kolejka zboczy (krótkie stuknięcie), rekord, czas ekranu wyniku, tempo,
@@ -155,9 +155,9 @@ wynik0 = g.wynik
 tick(g)
 sprawdz(g.wynik == wynik0 + 1, "kolejka zboczy: wiele stuknięć jednego przycisku w ticku = jedno zbocze w krok()")
 sprawdz(len(g._zbocza) == 0, "kolejka zboczy pusta po ticku")
-for p in ("gora", "dol", "lewo", "prawo", "a", "b", "start", "gora", "dol", "lewo"):
-    g._zbocza.append(p)
-sprawdz(len(g._zbocza) == 8, "kolejka zboczy najwyżej 8")
+for p in ("gora", "dol", "lewo", "prawo", "a", "b", "start", "gora", "dol", "lewo") * 2:
+    g._zbocza.append((1, p))
+sprawdz(len(g._zbocza) == 16, "kolejka zboczy (strona, przycisk) najwyżej 16")
 g._zbocza.clear()
 
 # --- rekord
@@ -204,7 +204,111 @@ sprawdz("kropka" not in E.EFFECTS and not any(issubclass(c, G.Gra) for c in E.EF
 opis = {x["id"]: x for x in G.lista_gier()}
 sprawdz("kropka" in opis and opis["kropka"]["przyciski"] == list(G.PRZYCISKI), "lista_gier z przyciskami")
 sprawdz(set(G.utworz_gre("kropka").stan()) == {"gra", "nazwa", "poziom", "tempo", "faza", "wynik", "zycia", "etap",
-                                                "nowy_rekord"}, "stan(): komplet pól")
+                                                "nowy_rekord", "tryb", "strony", "rekordy"}, "stan(): komplet pól")
+
+# --- dk.8: strony, tryb, gra bez rekordów, etap startowy, liczba od kolumny
+g = G.utworz_gre("kropka")
+stuknij(g, "start")
+tick(g)
+x0 = g.x
+g.wcisnij("prawo", True, 2)
+g.wcisnij("prawo", False, 2)
+tick(g)
+sprawdz(g.x == x0 + 1, f"gra jednostronna: naciśnięcie strony 2 = strona 1 ({x0} → {g.x})")
+s = g.stan()
+sprawdz(s["tryb"] is None and s["strony"] == 1 and s["rekordy"] is True, f"stan(): tryb, strony, rekordy ({s})")
+
+
+class Dwustronna(G.Gra):
+    id = "dwustronna"
+    name = "Dwustronna"
+    przyciski = G.PRZYCISKI
+
+    def setup(self) -> None:
+        self.strony = 2
+        super().setup()
+
+    def nowa_gra(self) -> None:
+        self.y1 = self.y2 = 10
+        self.zbocza_kroku: list = []
+
+    def krok(self, zbocza) -> None:
+        self.zbocza_kroku.append(list(zbocza))
+        if "gora" in zbocza or "gora" in self.trzymane:
+            self.y1 -= 1
+        if "gora" in self.zbocza_strony[2] or "gora" in self.trzymane_strony[2]:
+            self.y2 -= 1
+
+
+d = Dwustronna(seed=1)
+d.next()
+d.wcisnij("start", True, 2)
+d.wcisnij("start", False, 2)
+d.next()
+sprawdz(d.faza == "gra", f"gra dwustronna: Start strony 2 rusza grę ({d.faza})")
+d.wcisnij("gora", True, 2)
+d.wcisnij("gora", False, 2)
+d.next()
+sprawdz(d.zbocza_kroku[-1] == [] and d.zbocza_strony[2] == ["gora"] and d.y2 == 9 and d.y1 == 10,
+        f"zbocze strony 2 → zbocza_strony[2], nie do krok() ({d.zbocza_kroku[-1]}, y1 {d.y1}, y2 {d.y2})")
+d.wcisnij("gora", True, 2)
+d.next()
+d.next()
+d.wcisnij("gora", False, 2)
+sprawdz(d.y2 == 7 and d.y1 == 10 and not d.trzymane, f"trzymany strony 2 osobno (y2 {d.y2}, y1 {d.y1})")
+d.wcisnij("gora", True, 3)
+d.wcisnij("gora", False, 3)
+d.next()
+sprawdz(d.y1 == 9 and d.zbocza_kroku[-1] == ["gora"], f"strona 3 = strona 1 (y1 {d.y1})")
+d.wcisnij("start", True, 2)
+d.wcisnij("start", False, 2)
+d.next()
+sprawdz(d.faza == "pauza" and d.stan()["strony"] == 2, f"Start strony 2 → pauza; stan strony 2 ({d.faza})")
+
+
+class BezRekordu(Kropka):
+    @property
+    def liczy_rekord(self) -> bool:
+        return False
+
+
+wyniki = []
+g = BezRekordu()
+g.przy_koncu = lambda w: (wyniki.append(w), True)[1]
+stuknij(g, "start")
+tick(g)
+stuknij(g, "a")
+tick(g)
+stuknij(g, "b")
+tick(g)
+sprawdz(g.faza == "koniec" and wyniki == [] and not g.nowy_rekord and g.stan()["rekordy"] is False,
+        f"liczy_rekord False: koniec bez przy_koncu i bez rekordu ({wyniki})")
+
+g = G.utworz_gre("kropka")
+g.etap_startowy = 4
+stuknij(g, "start")
+tick(g)
+sprawdz(g.etap == 4, f"etap_startowy 4 → partia od etapu 4 ({g.etap})")
+g.etap = 6
+stuknij(g, "b")
+tick(g)
+klatki_wyniku(g)
+stuknij(g, "start")
+tick(g)
+sprawdz(g.faza == "gra" and g.etap == 4, f"nowa partia znowu od etapu 4 ({g.faza}, {g.etap})")
+
+opis = {x["id"]: x for x in G.lista_gier()}
+sprawdz(all("tryby" in x for x in opis.values())
+        and all(opis[i]["tryby"] == [] for i in ("waz", "cegly", "obrona", "pamiec", "kropka")),
+        "lista_gier: klucz tryby (pusty dla gier bez trybu)")
+
+ramka = G.blank()
+G.liczba(ramka, 8, 0, x0=2)
+xs = [i % 20 for i, v in enumerate(ramka) if v != G.blank()[0]]
+ramka2 = G.blank()
+G.liczba(ramka2, 8, 0)
+xs2 = [i % 20 for i, v in enumerate(ramka2) if v != G.blank()[0]]
+sprawdz(xs and min(xs) == 2 and min(xs2) > 2, f"liczba(x0=2) od kolumny 2, bez x0 wyśrodkowana ({min(xs)}, {min(xs2)})")
 
 # --- ekrany startu i pauzy w budżecie
 g = G.utworz_gre("kropka")

@@ -540,6 +540,12 @@ play_game:
       description: Name from the Games panel list; the record goes to this player. Empty or not on the list = guest.
       selector:
         text:
+    mode:
+      name: Mode
+      description: "Paddles only: komputer = against the computer (records), dwoje = two players, each on their own phone (no records)."
+      selector:
+        select:
+          options: [komputer, dwoje]
 
 show_picture:
   name: Show gallery picture

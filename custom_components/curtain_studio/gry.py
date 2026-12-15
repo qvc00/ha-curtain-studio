@@ -1,4 +1,4 @@
-"""Gry na kurtynie (qvc00 fork, 2.3.0+dk.6): grywalne gry 20×20 sterowane padem, panelem „Gry” albo klawiaturą.
+"""Gry na kurtynie (qvc00 fork, 2.3.0+dk.8): grywalne gry 20×20 sterowane padem, panelem „Gry” albo klawiaturą.
 
 Gra to efekt z wejściem od gracza: silnik (`player.py`) odpytuje ją co tick (`next()`), a naciśnięcia przekazuje
 przez `wcisnij()`. Gry mają osobny rejestr `GRY` (nie `EFFECTS`), więc nie trafiają na listę efektów światła, do
@@ -8,7 +8,9 @@ Zasady wspólne:
 - tick = `interval` (100 albo 150 ms, nigdy mniej niż 0,1 s: klatka bez zmian przy 0 s to pętla bez `await`);
 - w fazie „gra” zmienia się najwyżej LIMIT_ZMIAN pikseli na tick (jedna wiadomość Bluetooth), poza tickami
   oznaczonymi `przejscie` (nowy etap, nowa fala, miganie przy śmierci);
-- mechanika gatunku jest wolna, ale kształty, plansze, fale i nazwy są własne (żadnej kopii konkretnej gry).
+- mechanika gatunku jest wolna, ale kształty, plansze, fale i nazwy są własne (żadnej kopii konkretnej gry);
+- naciśnięcie ma stronę (1 albo 2): strona 2 liczy się osobno tylko w grze dwustronnej (`strony = 2`, np. Paletki
+  we dwoje – każdy gra ze swojego telefonu); gra jednostronna każde naciśnięcie liczy jako stronę 1.
 
 Czysty moduł (bez Home Assistanta): ładują go testy i narzędzie podglądu GIF.
 """
@@ -53,11 +55,12 @@ def rysunek(frame: Frame, wiersze: list[str], x0: int, y0: int, kolor: int) -> N
                 put(frame, x0 + dx, y0 + dy, kolor)
 
 
-def liczba(frame: Frame, wartosc: int, y0: int, kolor: int = WHITE) -> None:
-    """Liczba małą czcionką (5 wierszy), wyśrodkowana w poziomie."""
+def liczba(frame: Frame, wartosc: int, y0: int, kolor: int = WHITE, x0: int | None = None) -> None:
+    """Liczba małą czcionką (5 wierszy): `x0=None` = wyśrodkowana w poziomie, inaczej od kolumny `x0`."""
     maska = text_mask(str(wartosc), FONTS["small"])
     szer = len(maska[0]) if maska else 0
-    x0 = (WIDTH - szer) // 2
+    if x0 is None:
+        x0 = (WIDTH - szer) // 2
     for dy, wiersz in enumerate(maska):
         for dx, jest in enumerate(wiersz):
             if jest:
@@ -70,9 +73,13 @@ class Gra(Effect):
     Podklasy dają `nowa_gra()` (plansza od nowa, życia), `krok(zbocza)` (logika jednego ticku w fazie „gra”,
     korzysta też z `self.trzymane`) i `rysuj(frame)` (plansza). `render()` jest wspólny – podklasy go nie
     nadpisują. Koniec partii: `self.przegrana()`.
+
+    `krok(zbocza)` i `self.trzymane` to strona 1. Gra dwustronna ustawia `self.strony = 2` w `setup()` przed
+    `super().setup()` i czyta stronę 2 z `self.zbocza_strony[2]` i `self.trzymane_strony[2]`.
     """
 
     przyciski: tuple[str, ...] = ()
+    strony: int = 1  # 2 = gra dwustronna (każda strona z innego urządzenia)
     params = [
         Param("poziom", "Poziom", "choice", "normalny", options=["latwy", "normalny"]),
         Param("tempo", "Tempo (ms)", "choice", "100", options=["100", "150"]),
@@ -82,8 +89,11 @@ class Gra(Effect):
         # Nigdy poniżej 0,1 s: ekran pauzy to klatka bez zmian, a ta przy 0 s nie oddaje pętli zdarzeń HA.
         self.interval = max(0.1, int(self.p["tempo"]) / 1000)
         self.latwy = self.p["poziom"] == "latwy"
-        self.trzymane: set[str] = set()
-        self._zbocza: deque[str] = deque(maxlen=8)
+        self.trzymane_strony: dict[int, set[str]] = {1: set(), 2: set()}
+        self.trzymane: set[str] = self.trzymane_strony[1]  # ten sam obiekt: strona 1
+        self._zbocza: deque[tuple[int, str]] = deque(maxlen=16)  # pary (strona, przycisk)
+        self.zbocza_strony: dict[int, list[str]] = {1: [], 2: []}  # zbocza bieżącego ticku po stronach
+        self.etap_startowy = 1  # tylko testy i podgląd GIF: partia zaczyna od tego etapu (fali)
         # Ustawia silnik: woła raz na koniec partii z wynikiem, zwraca True przy nowym rekordzie.
         self.przy_koncu: Callable[[int], bool] | None = None
         self.zakonczona = False  # ustawia silnik: gra kończy się w następnym ticku
@@ -93,17 +103,21 @@ class Gra(Effect):
         self._nowa()
 
     # ----------------------------------------------------------------- wejście
-    def wcisnij(self, przycisk: str, wcisniety: bool) -> None:
-        """Naciśnięcie (zbocze w kolejce + trzymany) albo puszczenie. Nieznany przycisk – nic."""
+    def wcisnij(self, przycisk: str, wcisniety: bool, strona: int = 1) -> None:
+        """Naciśnięcie (zbocze w kolejce + trzymany) albo puszczenie. Nieznany przycisk – nic; strona spoza
+        `1..strony` = strona 1 (gra jednostronna: każde urządzenie steruje tym samym)."""
         if przycisk not in PRZYCISKI:
             return
+        if strona not in range(1, self.strony + 1):
+            strona = 1
+        trzymane = self.trzymane_strony[strona]
         if wcisniety:
-            if przycisk not in self.trzymane:
+            if przycisk not in trzymane:
                 # Zbocze zostaje do następnego ticku także wtedy, gdy przycisk puszczono przed nim (krótkie stuknięcie).
-                self._zbocza.append(przycisk)
-                self.trzymane.add(przycisk)
+                self._zbocza.append((strona, przycisk))
+                trzymane.add(przycisk)
         else:
-            self.trzymane.discard(przycisk)
+            trzymane.discard(przycisk)
 
     # -------------------------------------------------------------------- fazy
     def _ticki(self, sekundy: float) -> int:
@@ -116,16 +130,21 @@ class Gra(Effect):
     def _nowa(self) -> None:
         self.wynik = 0
         self.zycia = 0
-        self.etap = 1
+        self.etap = self.etap_startowy
         self.nowy_rekord = False
         self.nowa_gra()
+
+    @property
+    def liczy_rekord(self) -> bool:
+        """False = koniec partii nie zgłasza wyniku (np. Paletki we dwoje)."""
+        return True
 
     def przegrana(self) -> None:
         """Koniec partii (śmierć, wygrana, koniec żyć): zgłoszenie wyniku raz, potem ekran wyniku."""
         if self.faza != "gra":
             return
         self.nowy_rekord = False
-        if self.przy_koncu is not None:
+        if self.przy_koncu is not None and self.liczy_rekord:
             try:
                 self.nowy_rekord = bool(self.przy_koncu(self.wynik))
             except Exception:  # noqa: BLE001 - błąd zapisu rekordu nie może zatrzymać gry
@@ -134,8 +153,10 @@ class Gra(Effect):
 
     def render(self) -> Frame:
         self.przejscie = False
-        zbocza = list(self._zbocza)
+        pary = list(self._zbocza)
         self._zbocza.clear()
+        zbocza = [p for _, p in pary]  # wszystkie strony: start, pauza, koniec reagują na każde urządzenie
+        self.zbocza_strony = {s: [p for st, p in pary if st == s] for s in (1, 2)}
         faza = self.faza
         self._tick_fazy += 1
         if faza == "czeka":
@@ -146,7 +167,7 @@ class Gra(Effect):
             if "start" in zbocza:
                 self._zmien_faze("pauza")
             else:
-                self.krok(zbocza)
+                self.krok(self.zbocza_strony[1])
         elif faza == "pauza":
             if "start" in zbocza:
                 self._zmien_faze("gra")
@@ -204,6 +225,10 @@ class Gra(Effect):
             liczba(frame, self.wynik, 8)
 
     # ------------------------------------------------------------------ stan
+    def dodatki(self) -> dict[str, Any]:
+        """Własne liczby gry do stanu (panel). Nie mogą zmieniać się co tick – każda zmiana to paczka do panelu."""
+        return {}
+
     def stan(self) -> dict[str, Any]:
         return {
             "gra": self.id,
@@ -215,6 +240,10 @@ class Gra(Effect):
             "zycia": self.zycia,
             "etap": self.etap,
             "nowy_rekord": self.nowy_rekord,
+            "tryb": self.p.get("tryb"),
+            "strony": self.strony,
+            "rekordy": self.liczy_rekord,
+            **self.dodatki(),
         }
 
 
@@ -234,8 +263,16 @@ def utworz_gre(gra_id: str, params: dict[str, Any] | None = None, seed: int | No
     return cls(seed=seed, **(params or {}))
 
 
+def _tryby(cls: type[Gra]) -> list[str]:
+    """Opcje parametru `tryb` gry (pusta lista, gdy gra go nie ma)."""
+    for p in cls.params:
+        if p.key == "tryb":
+            return list(p.options or [])
+    return []
+
+
 def lista_gier() -> list[dict[str, Any]]:
-    return [{**cls.describe(), "przyciski": list(cls.przyciski)} for cls in GRY.values()]
+    return [{**cls.describe(), "przyciski": list(cls.przyciski), "tryby": _tryby(cls)} for cls in GRY.values()]
 
 
 # =================================================================== Wąż
