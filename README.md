@@ -32,6 +32,15 @@ author – see `LICENSE`), based on upstream v2.3.0. Version `2.3.0+dk.N`. Chang
   2.3.0+dk.7: a snake turn steps on the next tick instead of waiting for the snake's step (up to 0.4 s less
   delay); on a touch screen with a side under 600 px (phone) the live view is hidden and the stick is bigger, next
   to the buttons; the console bar shows the round trip to Home Assistant ("sieć N ms", a ping every 5 s).
+  2.3.0+dk.8: a fifth game, **Paletki** (paddles) – against the computer (sets to 5 points, each won set makes the
+  ball faster and the computer sharper, a lost set ends the game, points go to records) or two players, each on
+  their own phone or tablet choosing the left or right paddle in the console bar ("Moja paletka"); a two-player
+  match to 5 shows "5 – 3" in the paddle colours and is not recorded. WebSocket `curtain_studio/gra/wejscie` takes
+  an optional `strona` (1 / 2, default 1, so older pages keep working), `gra/start` takes `tryb`, and
+  `play_game` takes `mode` (`komputer` / `dwoje`). Obrona is renamed **Kosmiczne strzelanie** (space shooting; id
+  and records stay `obrona`): B throws a bomb (3 × 3 blast, 3 to start), falling power-ups (double shot, rapid
+  fire, laser, shield), armoured, sniper and diving aliens in later waves, a bonus ship once a wave and a boss every
+  5 waves; the console bar shows bombs, the power-up with seconds left and the boss's health.
 - Tests without Home Assistant: `for t in tests/test_*.py; do python3 "$t"; done`; image comparison old vs new:
   `python3 tools/zdjecie.py PHOTO…`.
 

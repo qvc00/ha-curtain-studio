@@ -508,7 +508,7 @@ show_effect:
 
 play_game:
   name: Play game
-  description: Start a game on the curtain (Snake, Bricks, Defence, Colour memory). Buttons come from the Games panel; with no press for 2 minutes the game ends and the curtain shows what it showed before.
+  description: Start a game on the curtain (Snake, Bricks, Space shooting, Colour memory, Paddles). Buttons come from the Games panel; with no press for 2 minutes the game ends and the curtain shows what it showed before.
   fields:
     curtain:
       name: Curtain
@@ -520,7 +520,7 @@ play_game:
       required: true
       selector:
         select:
-          options: [waz, cegly, obrona, pamiec]
+          options: [waz, cegly, obrona, pamiec, paletki]
     level:
       name: Level
       description: latwy = slower, more lives; normalny = the usual.
@@ -540,6 +540,12 @@ play_game:
       description: Name from the Games panel list; the record goes to this player. Empty or not on the list = guest.
       selector:
         text:
+    mode:
+      name: Mode
+      description: "Paddles only: komputer = against the computer (records), dwoje = two players, each on their own phone (no records)."
+      selector:
+        select:
+          options: [komputer, dwoje]
 
 show_picture:
   name: Show gallery picture

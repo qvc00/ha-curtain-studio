@@ -590,13 +590,19 @@ class CurtainEngine:
         przy_koncu: Callable[[int, str | None], bool] | None = None,
         origin: str = "manual",
         gracz: str | None = None,
+        tryb: str | None = None,
     ) -> int:
         """Start a game (gry.py) as the curtain job; returns its job serial.
+
+        `tryb` = the game's mode parameter (Paletki: komputer / dwoje); left out when empty.
 
         `przy_koncu(wynik, gracz)` is called once at the end of each round with the player chosen at that moment
         (True = new record). After the game's natural end (idle timeout, zakoncz_gre) the curtain gets back what it
         showed before the game; a stop, off, colour or any new content ends the game without that."""
-        gra = utworz_gre(gra_id, {"poziom": poziom, "tempo": str(tempo)})
+        params: dict[str, Any] = {"poziom": poziom, "tempo": str(tempo)}
+        if tryb:
+            params["tryb"] = tryb
+        gra = utworz_gre(gra_id, params)
         if przy_koncu is not None:
             gra.przy_koncu = lambda wynik: przy_koncu(wynik, self.gra_gracz)  # the player at the end, not the start
 
@@ -649,11 +655,12 @@ class CurtainEngine:
         return self.gra is not None and self.running and self.job_serial == self._gra_serial
 
     @callback
-    def gra_wejscie(self, przycisk: str, wcisniety: bool) -> bool:
-        """A button pressed or released (panel, pad); False when no game of this job is on."""
+    def gra_wejscie(self, przycisk: str, wcisniety: bool, strona: int = 1) -> bool:
+        """A button pressed or released (panel, pad) on side 1 or 2 (two-player games; a one-player game takes
+        every side as side 1); False when no game of this job is on."""
         if not self._gra_trwa():
             return False
-        self.gra.wcisnij(przycisk, wcisniety)
+        self.gra.wcisnij(przycisk, wcisniety, strona)
         if wcisniety:
             self._gra_wejscie_at = monotonic()
         return True

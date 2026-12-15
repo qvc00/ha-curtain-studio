@@ -190,6 +190,23 @@ class Kropka(G.Gra):
         G.put(frame, self.x, 10, 90)
 
 
+@G.zarejestruj
+class KropkaTryb(Kropka):
+    """Gra testowa z parametrem `tryb` (dk.8); zapisuje naciśnięcia ze stroną."""
+
+    id = "kropka_tryb"
+    name = "Kropka z trybem"
+    params = G.Gra.params + [G.Param("tryb", "Tryb", "choice", "komputer", options=["komputer", "dwoje"])]
+
+    def setup(self) -> None:
+        self.wejscia: list = []
+        super().setup()
+
+    def wcisnij(self, przycisk, wcisniety, strona=1) -> None:
+        self.wejscia.append((przycisk, wcisniety, strona))
+        super().wcisnij(przycisk, wcisniety, strona)
+
+
 class Harmonogram:
     def __init__(self) -> None:
         self.config = {"enabled": True}
@@ -418,6 +435,18 @@ async def testy_gier(hass) -> None:
     E.zakoncz_gre()
     await gra_skonczona(E)
     sprawdz(E.showing == "color" and abs(E.link.kolory[-1][0] - 150) <= 1, "gra po grze: wraca kolor sprzed pierwszej")
+
+    # dk.8: tryb przy starcie, strona przy wejściu
+    E = P.CurtainEngine(hass, Lacze(), "gra 12")
+    await E.graj("kropka_tryb", tryb="dwoje")
+    sprawdz(E.gra.p["tryb"] == "dwoje", f"graj(tryb=dwoje) → parametr gry ({E.gra.p['tryb']})")
+    sprawdz(E.gra_wejscie("a", True, 2) and E.gra.wejscia[-1] == ("a", True, 2), "gra_wejscie ze stroną 2 dociera do gry")
+    sprawdz(E.gra_wejscie("a", False) and E.gra.wejscia[-1] == ("a", False, 1), "gra_wejscie bez strony = strona 1")
+    await E.graj("kropka_tryb")
+    sprawdz(E.gra.p["tryb"] == "komputer", f"graj() bez trybu → domyślny tryb gry ({E.gra.p['tryb']})")
+    await E.graj("kropka", tryb="dwoje")
+    sprawdz(E.gra is not None and "tryb" not in E.gra.p, "tryb dla gry bez trybu jest pomijany")
+    await E.stop()
 
     P.async_dispatcher_send = stary_disp
 

@@ -52,7 +52,7 @@ from .sources import validate_action
 from .transport import NATIVE_SCENES, PAUSE_KEYS
 
 _LOGGER = logging.getLogger(__name__)
-VERSION = "2.3.0+dk.7"
+VERSION = "2.3.0+dk.8"
 PLATFORMS = [
     Platform.BUTTON,
     Platform.LIGHT,
@@ -270,6 +270,7 @@ GAME_SCHEMA = vol.Schema(
         vol.Optional("level", default="normalny"): vol.In(["latwy", "normalny"]),
         vol.Optional("tempo", default=100): vol.All(vol.Coerce(int), vol.In([100, 150])),
         vol.Optional("player"): vol.Any(None, vol.All(cv.string, vol.Length(max=MAX_IMIE))),
+        vol.Optional("mode"): vol.In(["komputer", "dwoje"]),
     }
 )
 PICTURE_SCHEMA = vol.Schema(
@@ -521,6 +522,7 @@ async def _register_services(hass: HomeAssistant) -> None:
                 przy_koncu=przy_koncu_dla(hass, d["game"], d["level"]),
                 origin="manual",
                 gracz=d.get("player") or None,
+                tryb=d.get("mode"),
             )
         except ValueError as err:
             raise ServiceValidationError(str(err)) from err

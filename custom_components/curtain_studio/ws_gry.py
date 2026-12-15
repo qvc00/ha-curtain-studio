@@ -1,4 +1,7 @@
-"""Websocket API for the "Gry" panel (qvc00 fork, 2.3.0+dk.6): games, start, buttons, end, player, records.
+"""Websocket API for the "Gry" panel (qvc00 fork, 2.3.0+dk.8): games, start, buttons, end, player, records.
+
+`gra/start` takes an optional `tryb` (Paletki: komputer / dwoje); `gra/wejscie` takes an optional `strona` (1 or 2,
+default 1 – older panels send none), so two phones can each play one side of a two-player game.
 
 Open to every signed-in user (only removing a player needs an admin). Buttons go through a synchronous command: no
 event bus and no recorder rows, nothing runs in a new task. Game state reaches the panel through `gra/subscribe`
@@ -20,6 +23,8 @@ from .ws import _engine, _guard
 
 POZIOMY = ["latwy", "normalny"]
 TEMPA = [100, 150]
+TRYBY = ["komputer", "dwoje"]
+STRONY = [1, 2]
 CURTAIN = vol.Optional("curtain")
 IMIE = vol.Any(None, vol.All(str, vol.Length(max=MAX_IMIE)))
 
@@ -57,6 +62,7 @@ async def ws_gra_lista(hass, connection, msg):
         vol.Optional("poziom", default="normalny"): vol.In(POZIOMY),
         vol.Optional("tempo", default=100): vol.All(vol.Coerce(int), vol.In(TEMPA)),
         vol.Optional("gracz"): IMIE,
+        vol.Optional("tryb"): vol.In(TRYBY),
     }
 )
 @websocket_api.async_response
@@ -72,6 +78,7 @@ async def ws_gra_start(hass, connection, msg):
         przy_koncu=przy_koncu_dla(hass, msg["gra"], msg["poziom"]),
         origin="page",
         gracz=msg.get("gracz") or None,
+        tryb=msg.get("tryb"),
     )
     return {"serial": serial}
 
@@ -82,13 +89,15 @@ async def ws_gra_start(hass, connection, msg):
         CURTAIN: vol.Any(str, None),
         vol.Required("przycisk"): vol.In(PRZYCISKI),
         vol.Required("wcisniety"): bool,
+        vol.Optional("strona", default=1): vol.In(STRONY),
     }
 )
 @callback
 def ws_gra_wejscie(hass, connection, msg) -> None:
     engine = _silnik(hass, connection, msg)
     if engine is not None:
-        connection.send_result(msg["id"], {"ok": engine.gra_wejscie(msg["przycisk"], msg["wcisniety"])})
+        ok = engine.gra_wejscie(msg["przycisk"], msg["wcisniety"], msg.get("strona", 1))
+        connection.send_result(msg["id"], {"ok": ok})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "curtain_studio/gra/zakoncz", CURTAIN: vol.Any(str, None)})
