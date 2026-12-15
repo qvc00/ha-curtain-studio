@@ -29,6 +29,9 @@ author – see `LICENSE`), based on upstream v2.3.0. Version `2.3.0+dk.N`. Chang
   a colour, the effect or picture that was playing); the schedule waits while a game runs. Games are not in the
   light's effect list, the schedule or playlists. Kiosk mode: `/curtain-games?kiosk=1&dotyk=1&powrot=<path>` fills
   the screen, "← Wróć" and 2 minutes with no touch go to `<path>`. Mock-up without HA: `tools/gry_makieta.html`.
+  2.3.0+dk.7: a snake turn steps on the next tick instead of waiting for the snake's step (up to 0.4 s less
+  delay); on a touch screen with a side under 600 px (phone) the live view is hidden and the stick is bigger, next
+  to the buttons; the console bar shows the round trip to Home Assistant ("sieć N ms", a ping every 5 s).
 - Tests without Home Assistant: `for t in tests/test_*.py; do python3 "$t"; done`; image comparison old vs new:
   `python3 tools/zdjecie.py PHOTO…`.
 

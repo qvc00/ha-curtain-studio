@@ -246,7 +246,9 @@ PRZECIWNY = {"gora": "dol", "dol": "gora", "lewo": "prawo", "prawo": "lewo"}
 @zarejestruj
 class Waz(Gra):
     """Wąż je jabłka i rośnie. Normalny: ściana zabija, krok co 3 ticki (od długości 10 co 2). Łatwy: przejście na
-    drugą stronę, krok co 4 ticki. Skręty z kolejki (do 2 na krok), zawrót o 180° odrzucony."""
+    drugą stronę, krok co 4 ticki. Skręt robi krok od razu, w najbliższym ticku (nie czeka 0,3–0,4 s na krok
+    węża – właściciel 15.12: „opóźnienie mogłoby być mniejsze”), potem rytm liczy się od nowa. Skręty z kolejki
+    (do 2, każdy w swoim ticku), zawrót o 180° odrzucony."""
 
     id = "waz"
     name = "Wąż"
@@ -290,7 +292,7 @@ class Waz(Gra):
             if z != ostatni and z != PRZECIWNY[ostatni]:  # zawrót i ten sam kierunek nic nie dają
                 self._skrety.append(z)
         self._licznik += 1
-        if self._licznik < self.okres():
+        if self._licznik < self.okres() and not self._skrety:
             return
         self._licznik = 0
         if self._skrety:

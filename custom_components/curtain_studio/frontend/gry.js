@@ -139,6 +139,21 @@ table.rek tr.ja td { color: var(--primary-color); }
 .przyciski [data-p=b] { grid-area:b; width:min(70px, 16vw); aspect-ratio:1; border-radius:50%; font-size:24px; font-weight:500; margin-top:44px; }
 .przyciski [data-p=start] { grid-area:start; height:44px; padding:0 26px; border-radius:22px; font-size:16px; }
 .dotyk-tylko { display:none; } :host([dotyk]) .dotyk-tylko { display:block; } :host([dotyk]) .komputer-tylko { display:none; }
+/* Phone (touch, a side under 600 px): no live view – the player looks at the curtain – and a big stick next to the
+   buttons, so the left thumb steers and the right one fires (owner, 15.12). Kiosks keep the live view. */
+@media (max-width: 600px), (max-height: 600px) {
+  :host([dotyk]) .pult { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "ekran ekran" "lewy prawy"; gap:10px 12px; }
+  :host([dotyk]) .pult .ekran { width:auto; min-width:0; }
+  :host([dotyk]) .pult .ekran canvas { display:none; }
+  :host([dotyk]) .pult .lewy { justify-content:flex-start; } :host([dotyk]) .pult .prawy { justify-content:flex-end; }
+  :host([dotyk]) .joy { width:min(62vw, calc(100vh - 170px), 380px); width:min(62vw, calc(100dvh - 170px), 380px); }
+}
+@media (max-width: 600px) {
+  :host([dotyk]) .przyciski { grid-template-columns: auto; grid-template-areas: "a" "b" "start"; gap:14px; }
+  :host([dotyk]) .przyciski [data-p=a] { width:min(104px, 27vw); }
+  :host([dotyk]) .przyciski [data-p=b] { width:min(76px, 20vw); margin-top:0; }
+}
+.pasek .siec { font-size:13px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
 .hint.klaw { text-align:center; }
 `;
 
@@ -238,6 +253,8 @@ class CurtainStudioGry extends HTMLElement {
     cancelAnimationFrame(this._raf);
     this._raf = null;
     clearTimeout(this._kioskTimer);
+    clearInterval(this._siecTimer);
+    this._siecTimer = null;
   }
 
   _polacz() {
@@ -256,6 +273,21 @@ class CurtainStudioGry extends HTMLElement {
     window.addEventListener("gamepaddisconnected", this._onPadOff);
     this._padStart();
     this._kioskZeruj();
+    clearInterval(this._siecTimer);
+    this._siecTimer = setInterval(() => this._zmierzSiec(), 5000);
+  }
+
+  /** Round trip to Home Assistant, shown in the console bar: tells a slow network from a slow curtain. */
+  async _zmierzSiec() {
+    const c = this._hass?.connection;
+    if (!c || typeof c.ping !== "function" || this.$("konsola").hidden || document.visibilityState !== "visible") return;
+    const t0 = performance.now();
+    try {
+      await c.ping();
+    } catch {
+      return;
+    }
+    this.$("siec").textContent = `sieć ${Math.round(performance.now() - t0)} ms`;
   }
 
   _szkielet() {
@@ -291,6 +323,7 @@ class CurtainStudioGry extends HTMLElement {
         <div class="konsola" id="konsola" hidden>
           <div class="card pasek">
             <span class="faza" id="faza"></span><span class="liczby" id="liczby"></span><span class="rekord" id="nowy" hidden>Nowy rekord!</span>
+            <span class="siec" id="siec" title="Czas odpowiedzi Home Assistanta (ping co 5 s)"></span>
             <span class="grow"></span>
             <div class="gracz"><span class="lbl">Gra:</span><select id="gracz-k"></select></div>
             <button class="sec" id="inna">Inna gra</button>
@@ -608,7 +641,7 @@ class CurtainStudioGry extends HTMLElement {
       }
       galka.style.transform = `translate(${dx}px, ${dy}px)`;
       let k = null;
-      if (d > 0.3 * R) k = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "prawo" : "lewo") : dy > 0 ? "dol" : "gora";
+      if (d > 0.22 * R) k = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "prawo" : "lewo") : dy > 0 ? "dol" : "gora";
       if (k !== this._joyKierunek) {
         if (this._joyKierunek) this._ustaw("dotyk", this._joyKierunek, false);
         this._joyKierunek = k;
