@@ -15,8 +15,9 @@ Fork integracji Home Assistanta `curtain_studio` (kurtyna LED Hello Fairy 20×20
 
 ## Praca
 
-- Testy bez HA: `for t in tests/test_*.py; do python3 "$t" || break; done` (moduły bez homeassistant ładuje
-  `tests/kurtyna_cs.py` pod sztuczną nazwą pakietu). Panel: `node --input-type=module --check < plik.js`.
+- Testy bez HA: `(for t in tests/test_*.py; do python3 "$t" || exit 1; done)` – kod 0 = wszystkie zielone
+  (`break` dawał 0 także po czerwonym teście; moduły bez homeassistant ładuje `tests/kurtyna_cs.py` pod sztuczną nazwą
+  pakietu). Panel: `node --input-type=module --check < plik.js`.
 - Porównanie zamiany zdjęć (stara 2.3.0 | nowa): `python3 tools/zdjecie.py ZDJĘCIE…` → `~/kurtyna-podglad/` (zdjęć nie
   commituj).
 - Nowa wersja: `version` w `custom_components/curtain_studio/manifest.json` **i** `VERSION` w `__init__.py`

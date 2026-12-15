@@ -1,0 +1,624 @@
+"""Test gier na kurtynie (`gry.py`, 2.3.0+dk.6) – bez HA.
+
+Baza gry na grze testowej `Kropka` (punkt chodzi kierunkami, A = +1 do wyniku, B = koniec partii): fazy
+czeka → gra → pauza → gra → koniec → czeka, kolejka zboczy (krótkie stuknięcie), rekord, czas ekranu wyniku, tempo,
+rejestr oddzielny od efektów, pole `przejscie`.
+
+    python3 tests/test_kurtyna_gry.py
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from kurtyna_cs import modul  # noqa: E402
+
+G = modul("gry")
+E = modul("effects")
+BLEDY: list[str] = []
+
+
+def sprawdz(warunek: bool, opis: str) -> None:
+    print(("OK    " if warunek else "BŁĄD  ") + opis)
+    if not warunek:
+        BLEDY.append(opis)
+
+
+@G.zarejestruj
+class Kropka(G.Gra):
+    id = "kropka"
+    name = "Kropka"
+    przyciski = G.PRZYCISKI
+
+    def nowa_gra(self) -> None:
+        self.x, self.y = 10, 10
+        self.zycia = 1
+
+    def krok(self, zbocza: list[str]) -> None:
+        for k, (dx, dy) in G.KIERUNKI.items():
+            if k in zbocza or k in self.trzymane:
+                self.x = max(0, min(19, self.x + dx))
+                self.y = max(0, min(19, self.y + dy))
+        if "a" in zbocza:
+            self.wynik += 1
+            self.przejscie = True  # test: gra oznacza tick przejścia
+        if "b" in zbocza:
+            self.przegrana()
+
+    def rysuj(self, frame) -> None:
+        G.put(frame, self.x, self.y, 90)
+
+
+def stuknij(g, przycisk: str) -> None:
+    """Wciśnij i puść przed następnym tickiem."""
+    g.wcisnij(przycisk, True)
+    g.wcisnij(przycisk, False)
+
+
+def tick(g, n: int = 1):
+    frame = None
+    for _ in range(n):
+        frame = g.next()
+    return frame
+
+
+def klatki_wyniku(g) -> int:
+    """Ile klatek pokazuje ekran wyniku (licząc tick przegranej), zanim wróci ekran startowy."""
+    n = 1
+    while n < 500:
+        tick(g)
+        if g.faza != "koniec":
+            break
+        n += 1
+    return n
+
+
+# --- fazy
+g = G.utworz_gre("kropka", seed=1)
+tick(g)
+sprawdz(g.faza == "czeka", f"start: czeka ({g.faza})")
+stuknij(g, "start")
+tick(g)
+sprawdz(g.faza == "gra" and g.przejscie, f"Start → gra, tick przejścia ({g.faza}, {g.przejscie})")
+tick(g)
+sprawdz(not g.przejscie, "przejscie wyzerowane w następnym ticku")
+stuknij(g, "start")
+tick(g)
+sprawdz(g.faza == "pauza", f"Start → pauza ({g.faza})")
+x0 = g.x
+g.wcisnij("prawo", True)
+tick(g, 3)
+sprawdz(g.x == x0, "w pauzie gra stoi")
+g.wcisnij("prawo", False)
+stuknij(g, "start")
+tick(g)
+sprawdz(g.faza == "gra", f"Start → znowu gra ({g.faza})")
+stuknij(g, "b")
+tick(g)
+sprawdz(g.faza == "koniec", f"B (przegrana) → koniec ({g.faza})")
+n = klatki_wyniku(g)
+sprawdz(g.faza == "czeka" and n == round(10 / 0.1), f"ekran wyniku ok. 10 s ({n} klatek po 0,1 s)")
+
+g2 = G.utworz_gre("kropka", {"tempo": "150"})
+stuknij(g2, "a")  # A też zaczyna grę
+tick(g2)
+stuknij(g2, "b")
+tick(g2)
+n = klatki_wyniku(g2)
+sprawdz(n == round(10 / 0.15), f"tempo 150: ekran wyniku też ok. 10 s ({n} klatek)")
+
+# Start na ekranie wyniku: dopiero po ≥ 1 s
+g3 = G.utworz_gre("kropka")
+stuknij(g3, "start")
+tick(g3)
+stuknij(g3, "b")
+tick(g3)
+tick(g3, 3)
+stuknij(g3, "start")
+tick(g3)
+sprawdz(g3.faza == "koniec", "Start po 0,4 s wyniku nic nie robi")
+tick(g3, 8)
+stuknij(g3, "start")
+tick(g3)
+sprawdz(g3.faza == "czeka", f"Start po ≥ 1 s wyniku → ekran startowy ({g3.faza})")
+
+# --- wejście
+g = G.utworz_gre("kropka")
+stuknij(g, "start")
+tick(g)
+x0 = g.x
+stuknij(g, "prawo")  # wciśnij i puść między tickami
+tick(g)
+sprawdz(g.x == x0 + 1, f"krótkie stuknięcie działa w następnym ticku ({x0} → {g.x})")
+g.wcisnij("prawo", True)
+tick(g, 3)
+sprawdz(g.x == x0 + 4, f"trzymany kierunek: krok na tick ({g.x})")
+g.wcisnij("prawo", True)  # powtórzenie trzymanego nie dodaje zbocza
+tick(g)
+sprawdz(g.x == x0 + 5, f"powtórne „wciśnij” trzymanego nie dubluje ruchu ({g.x})")
+g.wcisnij("prawo", False)
+try:
+    g.wcisnij("turbo", True)
+    g.wcisnij("", False)
+    tick(g)
+    ok = True
+except Exception:  # noqa: BLE001
+    ok = False
+sprawdz(ok and "turbo" not in g.trzymane, "nieznany przycisk nie rzuca i nic nie zmienia")
+for _ in range(20):
+    g.wcisnij("a", True)
+    g.wcisnij("a", False)
+wynik0 = g.wynik
+tick(g)
+sprawdz(g.wynik == wynik0 + 1, "kolejka zboczy: wiele stuknięć jednego przycisku w ticku = jedno zbocze w krok()")
+sprawdz(len(g._zbocza) == 0, "kolejka zboczy pusta po ticku")
+for p in ("gora", "dol", "lewo", "prawo", "a", "b", "start", "gora", "dol", "lewo"):
+    g._zbocza.append(p)
+sprawdz(len(g._zbocza) == 8, "kolejka zboczy najwyżej 8")
+g._zbocza.clear()
+
+# --- rekord
+wyniki: list[int] = []
+g = G.utworz_gre("kropka")
+g.przy_koncu = lambda w: (wyniki.append(w), True)[1]
+stuknij(g, "start")
+tick(g)
+for _ in range(3):
+    stuknij(g, "a")
+    tick(g)
+stuknij(g, "b")
+tick(g)
+g.przegrana()  # drugi raz – już po końcu
+sprawdz(wyniki == [3], f"przy_koncu wołany raz, z wynikiem ({wyniki})")
+sprawdz(g.nowy_rekord and g.stan()["nowy_rekord"], "nowy rekord w stanie gry")
+frame = tick(g)
+sprawdz(frame.count(255) >= 5, "ekran wyniku: cyfry bieli")
+sprawdz(any(p == 30 for p in frame) or any(p == 30 for p in tick(g, 5)), "ekran wyniku: migająca gwiazdka rekordu")
+g = G.utworz_gre("kropka")
+g.przy_koncu = lambda w: 1 / 0  # błąd zapisu rekordu nie zatrzymuje gry
+stuknij(g, "start")
+tick(g)
+stuknij(g, "b")
+logging.disable(logging.CRITICAL)  # oczekiwany wpis „could not report the score”
+tick(g)
+logging.disable(logging.NOTSET)
+sprawdz(g.faza == "koniec" and not g.nowy_rekord, "błąd w przy_koncu: koniec partii bez rekordu")
+
+# --- tempo, rejestr, stan
+for tempo, oczek in (("100", 0.1), ("150", 0.15), ("50", 0.1), ("0", 0.1)):
+    gt = G.utworz_gre("kropka", {"tempo": tempo})
+    sprawdz(abs(gt.interval - oczek) < 1e-9 and gt.interval >= 0.1, f"tempo {tempo}: interval {gt.interval}")
+sprawdz(G.utworz_gre("kropka", {"poziom": "latwy"}).latwy, "poziom łatwy")
+sprawdz(not G.utworz_gre("kropka", {"poziom": "trudny"}).latwy, "nieznany poziom = normalny")
+try:
+    G.utworz_gre("nie_ma")
+    ok = False
+except ValueError:
+    ok = True
+sprawdz(ok, "utworz_gre(nieznana) → ValueError")
+sprawdz("kropka" not in E.EFFECTS and not any(issubclass(c, G.Gra) for c in E.EFFECTS.values()),
+        "gier nie ma w effects.EFFECTS (światło, harmonogram, playlisty)")
+opis = {x["id"]: x for x in G.lista_gier()}
+sprawdz("kropka" in opis and opis["kropka"]["przyciski"] == list(G.PRZYCISKI), "lista_gier z przyciskami")
+sprawdz(set(G.utworz_gre("kropka").stan()) == {"gra", "nazwa", "poziom", "tempo", "faza", "wynik", "zycia", "etap",
+                                                "nowy_rekord"}, "stan(): komplet pól")
+
+# --- ekrany startu i pauzy w budżecie
+g = G.utworz_gre("kropka")
+klatki = [tick(g) for _ in range(30)]
+sprawdz(max(G.zmiany(a, b) for a, b in zip(klatki, klatki[1:])) <= G.LIMIT_ZMIAN, "ekran startowy: miganie ≤ 79 zmian")
+sprawdz(len({tuple(k) for k in klatki}) == 2, "ekran startowy miga (dwie różne klatki)")
+
+
+# =================================================================== budżet zmian (wspólne dla gier)
+def budzet(gra_id: str, poziom: str, ticki: int = 3000, seed: int = 7, przyciski=None) -> tuple[int, int, int]:
+    """Losowe wejście przez `ticki` ticków: (największa liczba zmian w fazie „gra” poza przejściem, ticki przejścia
+    w grze, liczba skończonych partii)."""
+    import random
+
+    rng = random.Random(seed)
+    g = G.utworz_gre(gra_id, {"poziom": poziom}, seed=seed)
+    przyciski = przyciski or [p for p in g.przyciski if p != "start"]
+    poprzednia = g.next()
+    najwiecej = przejscia = partie = 0
+    for _ in range(ticki):
+        if g.faza in ("czeka", "koniec") and rng.random() < 0.2:
+            stuknij(g, "start")
+        elif g.faza == "pauza":
+            stuknij(g, "start")
+        elif rng.random() < 0.004:
+            stuknij(g, "start")  # czasem pauza w trakcie gry
+        for p in przyciski:
+            r = rng.random()
+            if r < 0.08:
+                g.wcisnij(p, True)
+            elif r < 0.2:
+                g.wcisnij(p, False)
+        faza = g.faza
+        klatka = g.next()
+        if g.faza == "gra":
+            if g.przejscie:
+                przejscia += 1
+            else:
+                najwiecej = max(najwiecej, G.zmiany(poprzednia, klatka))
+        if faza == "gra" and g.faza == "koniec":
+            partie += 1
+        poprzednia = klatka
+    return najwiecej, przejscia, partie
+
+
+def do_gry(g) -> None:
+    stuknij(g, "start")
+    tick(g)
+
+
+def kroki_weza(g, n: int = 1) -> None:
+    """n kroków węża (każdy to `okres()` ticków)."""
+    for _ in range(n):
+        tick(g, g.okres())
+
+
+# =================================================================== Wąż
+w = G.utworz_gre("waz", seed=3)
+sprawdz(w.body == [(10, 10), (9, 10), (8, 10)] and w.kierunek == "prawo", "Wąż: start – długość 3 na środku, w prawo")
+do_gry(w)
+w.apple = (11, 10)
+w._licznik = 0
+kroki_weza(w)
+sprawdz(len(w.body) == 4 and w.wynik == 1 and w.body[0] == (11, 10), f"jabłko: wąż dłuższy i punkt ({len(w.body)}, {w.wynik})")
+sprawdz(w.apple not in w.body, "nowe jabłko poza wężem")
+w.apple = (0, 0)
+stuknij(w, "lewo")
+kroki_weza(w)
+sprawdz(w.kierunek == "prawo" and w.body[0] == (12, 10), f"zawrót o 180° odrzucony ({w.kierunek}, {w.body[0]})")
+stuknij(w, "gora")
+stuknij(w, "lewo")
+kroki_weza(w)
+sprawdz(w.kierunek == "gora" and w.body[0] == (12, 9), f"dwa skręty: pierwszy w pierwszym kroku ({w.body[0]})")
+kroki_weza(w)
+sprawdz(w.kierunek == "lewo" and w.body[0] == (11, 9), f"…drugi w następnym ({w.body[0]})")
+w.wcisnij("dol", True)  # zawrót względem kierunku po kolejce (lewo) – nie, dół to skręt; trzymanie nic nie dodaje
+kroki_weza(w, 2)
+w.wcisnij("dol", False)
+sprawdz(w.kierunek == "dol" and w.body[0] == (11, 11), f"trzymany kierunek = jeden skręt, bez dokładania ({w.body[0]})")
+
+w = G.utworz_gre("waz", seed=3)
+do_gry(w)
+w.apple = (0, 0)
+kroki_weza(w, 9)
+sprawdz(w.body[0] == (19, 10) and w._smierc == 0, "normalny: wąż przy ścianie")
+kroki_weza(w)
+sprawdz(w._smierc and w.przejscie, "normalny: ściana zabija (miganie, tick przejścia)")
+tick(w, 4)
+sprawdz(w.faza == "koniec", f"po 4 klatkach migania – wynik ({w.faza})")
+
+w = G.utworz_gre("waz", {"poziom": "latwy"}, seed=3)
+do_gry(w)
+w.apple = (0, 5)
+sprawdz(w.okres() == 4, "łatwy: krok co 4 ticki")
+kroki_weza(w, 10)
+sprawdz(w.body[0] == (0, 10) and w.faza == "gra", f"łatwy: ściana przenosi na drugą stronę ({w.body[0]})")
+
+w = G.utworz_gre("waz", seed=3)
+do_gry(w)
+w.body = [(x, 10) for x in range(12, 1, -1)]
+sprawdz(w.okres() == 2, "normalny: od długości 10 krok co 2 ticki")
+w.body = [(5, 5), (6, 5), (6, 6), (5, 6)]  # głowa idzie w lewo, pod nią koniec ogona
+w.kierunek = "lewo"
+w.apple = (0, 0)
+stuknij(w, "dol")
+kroki_weza(w)
+sprawdz(w._smierc == 0 and w.body[0] == (5, 6), f"wejście na pole ogona, który ucieka, jest dozwolone ({w.body[0]})")
+w = G.utworz_gre("waz", seed=3)
+do_gry(w)
+w.body = [(5, 5), (5, 4), (6, 4), (6, 5), (6, 6), (5, 6), (4, 6)]
+w.kierunek = "dol"
+w.apple = (0, 0)
+kroki_weza(w)
+sprawdz(w._smierc > 0, "własne ciało zabija")
+
+ok = True
+for n in range(300):
+    w = G.utworz_gre("waz", seed=n)
+    w.body = [(x, y) for y in range(20) for x in range(20)][: 380 + n % 19]
+    w._jablko()
+    ok = ok and w.apple is not None and w.apple not in w.body
+sprawdz(ok, "jabłko nigdy na ciele (także prawie pełna plansza)")
+
+# wąż na całej planszy = wygrana: ostatnie wolne pole to jabłko przed głową
+waz = [(x, y) for y in range(20) for x in (range(20) if y % 2 == 0 else range(19, -1, -1))]
+w = G.utworz_gre("waz", seed=1)
+do_gry(w)
+w.body = list(reversed(waz[:-1]))  # głowa na (1, 19), idzie w lewo, wolne zostaje tylko (0, 19)
+w.kierunek = "lewo"
+w.apple = (0, 19)
+w.wynik = 396
+kroki_weza(w)
+sprawdz(w.faza == "koniec" and w.wynik == 397 and len(w.body) == 400, f"wąż na całej planszy = wygrana ({w.faza}, {w.wynik})")
+
+# długi wąż (100) ginie na ścianie: każdy tick migania ma przejscie
+w = G.utworz_gre("waz", seed=4)
+do_gry(w)
+w.body = list(reversed(waz[:100]))  # wiersze 0–4 wężykiem, głowa na (19, 4) w prawo
+w.kierunek = "prawo"
+w.apple = (0, 19)
+w._licznik = 0
+poprzednia = tick(w)
+migniecia = []
+for _ in range(20):
+    klatka = tick(w)
+    if w._smierc or w.faza == "koniec":
+        migniecia.append((G.zmiany(poprzednia, klatka), w.przejscie))
+    poprzednia = klatka
+    if w.faza == "koniec":
+        break
+sprawdz(len(w.body) == 100 and len(migniecia) == 5 and all(p for _, p in migniecia) and max(z for z, _ in migniecia) > 79,
+        f"śmierć węża o długości 100: 4 klatki migania + wynik, wszystkie z przejscie (max {max(z for z, _ in migniecia)} zmian)")
+
+for poziom in ("normalny", "latwy"):
+    najwiecej, przejscia, partie = budzet("waz", poziom)
+    sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
+            f"Wąż {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, {przejscia} przejść, {partie} partii")
+
+
+# =================================================================== Cegły
+def ruchy_pilki(g, n: int = 1) -> None:
+    for _ in range(n):
+        tick(g, g.okres())
+
+
+c = G.utworz_gre("cegly", seed=2)
+do_gry(c)
+sprawdz(c.zycia == 3 and c.dl == 4 and len(c.cegly) == 50 and c.na_paletce, "Cegły: 3 życia, paletka 4, 50 cegieł")
+stuknij(c, "prawo")
+tick(c)
+sprawdz(c.px == 9 and c.bx == 10 and c.by == 18, f"piłka leży na paletce i jedzie z nią ({c.px}, {c.bx})")
+c.wcisnij("lewo", True)
+tick(c, 3)
+c.wcisnij("lewo", False)
+sprawdz(c.px == 6, f"trzymany kierunek: 1 px na tick ({c.px})")
+ruchy_pilki(c, 3)
+sprawdz(c.na_paletce and c.by == 18, "bez A piłka czeka na paletce")
+stuknij(c, "a")
+tick(c)
+y0 = c.by
+ruchy_pilki(c, 2)
+sprawdz(not c.na_paletce and c.by == y0 - 2, f"A wypuszcza piłkę w górę ({y0} → {c.by})")
+
+c = G.utworz_gre("cegly", seed=2)
+do_gry(c)
+c.na_paletce, c.bx, c.by, c.dx, c.dy = False, 4, 7, 1, -1
+wynik0 = len(c.cegly)
+ruchy_pilki(c)
+sprawdz(len(c.cegly) == wynik0 - 1 and (2, 4) not in c.cegly and c.wynik == 1 and c.dy == 1,
+        f"cegła znika, punkt × etap, odbicie w pionie ({c.wynik}, dy {c.dy})")
+c.cegly = {(0, 0)}
+c.na_paletce, c.bx, c.by, c.dx, c.dy, c._licznik = False, 2, 3, -1, -1, 0
+poprzednia = tick(c)
+ruchy_pilki(c)
+sprawdz(c.etap == 2 and len(c.cegly) == len([z for w in G.UKLADY_CEGIEL[1] for z in w if z == "#"]) and c.na_paletce,
+        f"pusta plansza = następny etap, nowy układ (etap {c.etap}, {len(c.cegly)} cegieł)")
+c2 = G.utworz_gre("cegly", seed=2)
+do_gry(c2)
+c2.cegly = {(5, 0)}
+c2.na_paletce, c2.bx, c2.by, c2.dx, c2.dy, c2._licznik = False, 9, 3, 1, -1, 0
+poprzednia = tick(c2)
+przejscia = []
+for _ in range(12):
+    klatka = tick(c2)
+    przejscia.append((G.zmiany(poprzednia, klatka), c2.przejscie))
+    poprzednia = klatka
+sprawdz(any(p for _, p in przejscia) and all(z <= 79 for z, p in przejscia if not p)
+        and max(z for z, p in przejscia if p) > 10, f"tick nowego etapu ma przejscie, kolejne ≤ 79 ({przejscia[:4]})")
+c.etap = 3
+sprawdz(c.okres() == 1, "od 3. etapu piłka co tick (normalny)")
+
+c = G.utworz_gre("cegly", seed=2)
+do_gry(c)
+c.na_paletce, c.bx, c.by, c.dx, c.dy, c._licznik = False, 0, 17, -1, 1, 0
+c.px = 14
+ruchy_pilki(c, 3)
+sprawdz(c.zycia == 2 and c.na_paletce, f"piłka pod paletką zabiera życie ({c.zycia})")
+c.na_paletce, c.bx, c.by, c.dx, c.dy, c._licznik = False, 13, 18, 1, 1, 0
+ruchy_pilki(c)
+sprawdz(c.dy == -1 and c.dx == -1 and c.by == 17, f"odbicie od lewej połowy paletki – w lewo ({c.dx}, {c.by})")
+c.na_paletce, c.bx, c.by, c.dx, c.dy, c._licznik = False, 17, 18, -1, 1, 0  # wchodzi w pole 16 = prawa połowa
+ruchy_pilki(c)
+sprawdz(c.dy == -1 and c.dx == 1, f"odbicie od prawej połowy – w prawo ({c.dx})")
+c.zycia = 1
+c.na_paletce, c.bx, c.by, c.dx, c.dy, c._licznik = False, 0, 18, -1, 1, 0
+ruchy_pilki(c, 2)
+sprawdz(c.faza == "koniec", f"ostatnie życie stracone = koniec ({c.faza})")
+
+c = G.utworz_gre("cegly", {"poziom": "latwy"}, seed=2)
+do_gry(c)
+sprawdz(c.zycia == 5 and c.dl == 6 and c.okres() == 3, "łatwy: 5 żyć, paletka 6, piłka co 3 ticki")
+x0 = c.px
+stuknij(c, "lewo")
+tick(c)
+sprawdz(c.px == x0 - 1, f"krótkie stuknięcie przesuwa paletkę ({x0} → {c.px})")
+c.na_paletce, c.bx, c.by, c.dx, c.dy, c._licznik = False, 0, 1, -1, -1, 0  # róg: lewa ściana i wiersz 1
+c.cegly.clear()
+c.cegly.add((9, 4))
+ruchy_pilki(c)
+sprawdz((c.dx, c.dy, c.bx, c.by) == (1, 1, 1, 2), f"róg: odbicie od ściany i od wiersza 1 ({c.dx}, {c.dy}, {c.bx}, {c.by})")
+
+for poziom in ("normalny", "latwy"):
+    najwiecej, przejscia, partie = budzet("cegly", poziom)
+    sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
+            f"Cegły {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, {przejscia} przejść, {partie} partii")
+
+
+# =================================================================== Obrona
+o = G.utworz_gre("obrona", seed=5)
+do_gry(o)
+sprawdz(o.zycia == 3 and len(o.kosmici) == 12 and len(o.oslony) == 24 and o.etap == 1,
+        "Obrona: 3 życia, 12 kosmitów (siatka 4 × 3), 3 osłony 4×2")
+cel = (4, 0)  # kosmita w górnym rzędzie
+x, y = o.pozycja(cel)
+o.pocisk = (x + 1, y + 2)  # pod środkiem dolnego wiersza kształtu „#.#” jest dziura → trafia wyżej
+o._licznik = -100  # formacja stoi
+tick(o, 2)
+sprawdz(cel not in o.kosmici and o.wynik == 1 and o.pocisk is None, f"trafiony kosmita znika i daje punkt ({o.wynik})")
+o.pocisk = (3, 17)
+tick(o)
+sprawdz((3, 16) not in o.oslony and (3, 15) in o.oslony and o.pocisk is None, "osłona kruszy się od dołu po pikselu")
+o.pociski_kosmitow = [(9, 14)]
+o.t = 0
+tick(o, 2)
+sprawdz((9, 15) not in o.oslony and (9, 16) in o.oslony and not o.pociski_kosmitow, "…i od góry (pocisk kosmity)")
+o.pociski_kosmitow = [(o.cx + 1, 18)]
+o.t = 0
+zycia = o.zycia
+tick(o, 2)
+sprawdz(o.zycia == zycia - 1, f"pocisk kosmity w dziale zabiera życie ({o.zycia})")
+
+o = G.utworz_gre("obrona", seed=5)
+do_gry(o)
+o.rx = [3, 3, 3]  # prawa krawędź: najdalszy piksel w kolumnie 19
+o._krok_wiersz, o._licznik = 3, 100
+ry0 = list(o.ry)
+tick(o, 3)
+sprawdz(o.ry == [r + 1 for r in ry0] and o.kier == -1 and o.rx == [3, 3, 3],
+        f"formacja na krawędzi schodzi o wiersz i zawraca ({o.ry}, kier {o.kier})")
+o._krok_wiersz, o._licznik = 3, 100
+tick(o)
+sprawdz(o.rx == [3, 3, 2], f"krok rząd po rzędzie: najpierw dolny ({o.rx})")
+tick(o, 2)
+sprawdz(o.rx == [2, 2, 2], "…potem kolejne")
+
+o = G.utworz_gre("obrona", seed=5)
+do_gry(o)
+o.ry = [5, 5, 5]  # dolny rząd kończy się w wierszu 13
+o.rx = [3, 3, 3]
+o._krok_wiersz, o._licznik = 3, 100
+tick(o)
+sprawdz(o.faza == "koniec", f"kosmita w wierszu 14 kończy grę ({o.faza})")
+
+o = G.utworz_gre("obrona", seed=5)
+do_gry(o)
+o.kosmici = [(0, 2)]
+o._licznik = -100
+x, y = o.pozycja((0, 2))
+o.pocisk = (x, y + 5)  # trafi w trzecim ticku (2 px na tick), czyli w mierzonej pętli
+poprzednia = tick(o)
+przejscia = []
+for _ in range(10):
+    klatka = tick(o)
+    przejscia.append((G.zmiany(poprzednia, klatka), o.przejscie))
+    poprzednia = klatka
+sprawdz(o.etap == 2 and len(o.kosmici) == 9 and o.fy == o.GORA_FORMACJI + 1,
+        f"zestrzelona fala → klin, o wiersz niżej ({len(o.kosmici)}, fy {o.fy})")
+sprawdz(any(p for _, p in przejscia) and all(z <= 79 for z, p in przejscia if not p),
+        f"tick nowej fali ma przejscie, kolejne ≤ 79 ({przejscia[:3]})")
+o.kosmici = [(0, 0), (4, 0), (8, 0), (12, 0), (2, 1), (6, 1), (10, 1), (4, 2), (8, 2)]
+o._zabici = 0
+okres0 = o.okres()
+o._zabici = 3
+sprawdz(o.okres() == okres0 - 1, f"mniej kosmitów = szybciej ({okres0} → {o.okres()})")
+o._zabici = 30
+sprawdz(o.okres() >= 2, "okres najmniej 2 (i nie mniej niż liczba rzędów)")
+o = G.utworz_gre("obrona", {"poziom": "latwy"}, seed=5)
+do_gry(o)
+sprawdz(o.zycia == 5 and o.okres() == 12, f"łatwy: 5 żyć, formacja co 12 ticków ({o.okres()})")
+o.pocisk, o.kosmici = (5, 18), [(0, 0)]  # pocisk 2 px na tick nie przeskakuje osłony
+o.oslony = {(5, 16)}
+tick(o)
+sprawdz(o.oslony == set() and o.pocisk is None, "pocisk 2 px na tick zatrzymuje się na pierwszej osłonie")
+ksztalty = {"".join(k) for k in G.KSZTALTY_KOSMITOW}
+sprawdz(len(ksztalty) == 3 and all(len(r) == 3 for k in G.KSZTALTY_KOSMITOW for r in k), "trzy własne kształty 3×2")
+
+for poziom in ("normalny", "latwy"):
+    najwiecej, przejscia, partie = budzet("obrona", poziom)
+    sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
+            f"Obrona {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, {przejscia} przejść, {partie} partii")
+
+
+# =================================================================== Pamięć kolorów
+def do_kolejki_gracza(g, limit: int = 2000) -> list[str]:
+    """Ticki do końca pokazu; zwraca kierunki, które świeciły (bez powtórzeń z rzędu)."""
+    widziane: list[str] = []
+    poprzedni = None
+    for _ in range(limit):
+        if g.tryb == "gracz":
+            break
+        tick(g)
+        if g.swieci and g.swieci != poprzedni:
+            widziane.append(g.swieci)
+        poprzedni = g.swieci
+    return widziane
+
+
+def powtorz(g, sekwencja: list[str]) -> None:
+    for k in sekwencja:
+        stuknij(g, k)
+        tick(g, 4)
+
+
+m = G.utworz_gre("pamiec", seed=8)
+do_gry(m)
+sprawdz(len(m.seq) == 1 and m.tryb == "pokaz" and m.etap == 1, "Pamięć: runda 1, jedna strzałka, najpierw pokaz")
+pokazane = do_kolejki_gracza(m)
+sprawdz(pokazane == m.seq, f"pokaz świeci sekwencję ({pokazane} = {m.seq})")
+zgodne = []
+for runda in range(1, 4):
+    powtorz(m, m.seq)
+    sprawdz(m.wynik == runda and len(m.seq) == runda + 1 and m.etap == runda + 1,
+            f"runda {runda} dobrze → sekwencja o 1 dłuższa ({len(m.seq)}), wynik {m.wynik}")
+    zgodne.append(do_kolejki_gracza(m) == m.seq)
+sprawdz(all(zgodne), f"pokaz każdej rundy świeci całą sekwencję ({zgodne})")
+seq = list(m.seq)
+zly = next(k for k in G.STRZALKI if k != seq[0])
+stuknij(m, zly)
+tick(m)
+sprawdz(m.faza == "koniec" and m.wynik == 3, f"normalny: błąd kończy grę ({m.faza}, wynik {m.wynik})")
+
+m = G.utworz_gre("pamiec", seed=8)
+do_gry(m)
+m.wcisnij(m.seq[0], True)  # naciśnięcie w trakcie pokazu
+tick(m)
+m.wcisnij(m.seq[0], False)
+do_kolejki_gracza(m)
+sprawdz(m.idx == 0 and m.wynik == 0 and m.faza == "gra", "naciśnięcia w trakcie pokazu się nie liczą")
+tick(m, round(10 / 0.1) + 1)
+sprawdz(m.faza == "koniec", f"10 s ciszy w kolejce gracza = błąd ({m.faza})")
+
+m = G.utworz_gre("pamiec", {"poziom": "latwy"}, seed=8)
+do_gry(m)
+sprawdz(m._tempo() == (9, 4), "łatwy: świeci 9 ticków, przerwa 4")
+do_kolejki_gracza(m)
+zly = next(k for k in G.STRZALKI if k != m.seq[0])
+stuknij(m, zly)
+tick(m)
+sprawdz(m.faza == "gra" and m.tryb == "pokaz" and m._powtorka, "łatwy: pierwszy błąd = pokaz jeszcze raz")
+pokazane = do_kolejki_gracza(m)
+sprawdz(pokazane == m.seq, "…tej samej sekwencji")
+stuknij(m, zly)
+tick(m)
+sprawdz(m.faza == "koniec", "łatwy: drugi błąd w rundzie = koniec")
+m = G.utworz_gre("pamiec", {"poziom": "latwy"}, seed=8)
+do_gry(m)
+do_kolejki_gracza(m)
+stuknij(m, next(k for k in G.STRZALKI if k != m.seq[0]))
+tick(m)
+do_kolejki_gracza(m)
+powtorz(m, m.seq)
+sprawdz(m.wynik == 1 and not m._powtorka, "łatwy: powtórka odnawia się w nowej rundzie")
+m.etap = 8
+m.latwy = False
+sprawdz(m._tempo() == (4, 2), "normalny od rundy 8: świeci 4, przerwa 2")
+sprawdz(set(k[3] for k in G.STRZALKI.values()) == {15, 140, 90, 165}, "kolory: pomarańczowy, fioletowy, turkusowy, różowy")
+
+for poziom in ("normalny", "latwy"):
+    najwiecej, przejscia, partie = budzet("pamiec", poziom)
+    sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
+            f"Pamięć {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, {przejscia} przejść, {partie} partii")
+
+print()
+if BLEDY:
+    print(f"BŁĘDY: {len(BLEDY)}")
+    sys.exit(1)
+print("Wszystkie testy OK")

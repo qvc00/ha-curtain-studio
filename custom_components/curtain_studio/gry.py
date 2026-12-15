@@ -1,0 +1,770 @@
+"""Gry na kurtynie (qvc00 fork, 2.3.0+dk.6): grywalne gry 20×20 sterowane padem, panelem „Gry” albo klawiaturą.
+
+Gra to efekt z wejściem od gracza: silnik (`player.py`) odpytuje ją co tick (`next()`), a naciśnięcia przekazuje
+przez `wcisnij()`. Gry mają osobny rejestr `GRY` (nie `EFFECTS`), więc nie trafiają na listę efektów światła, do
+harmonogramu ani do playlist – bez gracza nie mają sensu.
+
+Zasady wspólne:
+- tick = `interval` (100 albo 150 ms, nigdy mniej niż 0,1 s: klatka bez zmian przy 0 s to pętla bez `await`);
+- w fazie „gra” zmienia się najwyżej LIMIT_ZMIAN pikseli na tick (jedna wiadomość Bluetooth), poza tickami
+  oznaczonymi `przejscie` (nowy etap, nowa fala, miganie przy śmierci);
+- mechanika gatunku jest wolna, ale kształty, plansze, fale i nazwy są własne (żadnej kopii konkretnej gry).
+
+Czysty moduł (bez Home Assistanta): ładują go testy i narzędzie podglądu GIF.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import deque
+from collections.abc import Callable
+from typing import Any
+
+from .animacje import LIMIT_ZMIAN  # ta sama reguła co własne animacje: ≤ 79 zmian = jedna wiadomość Bluetooth
+from .const import HEIGHT, WHITE, WIDTH
+from .effects import Effect, Frame, Param, blank, put
+from .font import FONTS, text_mask
+
+_LOGGER = logging.getLogger(__name__)
+
+__all__ = ["GRY", "LIMIT_ZMIAN", "PRZYCISKI", "Gra", "lista_gier", "utworz_gre", "zarejestruj", "zmiany"]
+
+PRZYCISKI = ("gora", "dol", "lewo", "prawo", "a", "b", "start")
+KIERUNKI: dict[str, tuple[int, int]] = {"gora": (0, -1), "dol": (0, 1), "lewo": (-1, 0), "prawo": (1, 0)}
+KONIEC_S = 10.0  # tyle trwa ekran z wynikiem
+KONIEC_START_S = 1.0  # Start na ekranie wyniku działa dopiero po tylu sekundach (żeby nie przeskoczyć wyniku)
+MIGANIE = 5  # znak „gotowe” i gwiazdka rekordu zmieniają się co tyle ticków
+CZERWONY, ZOLTY, ZIELONY = 0, 30, 60
+
+ZNAK_START = ["#..", "##.", "###", "##.", "#.."]  # trójkąt „graj” na środku ekranu startowego
+GWIAZDKA = ["..#..", ".###.", "#####", ".###.", ".#.#."]
+
+
+def zmiany(a: Frame, b: Frame) -> int:
+    """Liczba pikseli, którymi różnią się dwie klatki."""
+    return sum(1 for x, y in zip(a, b) if x != y)
+
+
+def rysunek(frame: Frame, wiersze: list[str], x0: int, y0: int, kolor: int) -> None:
+    """Mały obrazek z wierszy: '#' = piksel w kolorze, '.' = przezroczysty."""
+    for dy, wiersz in enumerate(wiersze):
+        for dx, znak in enumerate(wiersz):
+            if znak == "#":
+                put(frame, x0 + dx, y0 + dy, kolor)
+
+
+def liczba(frame: Frame, wartosc: int, y0: int, kolor: int = WHITE) -> None:
+    """Liczba małą czcionką (5 wierszy), wyśrodkowana w poziomie."""
+    maska = text_mask(str(wartosc), FONTS["small"])
+    szer = len(maska[0]) if maska else 0
+    x0 = (WIDTH - szer) // 2
+    for dy, wiersz in enumerate(maska):
+        for dx, jest in enumerate(wiersz):
+            if jest:
+                put(frame, x0 + dx, y0 + dy, kolor)
+
+
+class Gra(Effect):
+    """Baza gry: fazy czeka → gra ⇄ pauza → koniec → czeka, wejście, wspólne ekrany i rekord.
+
+    Podklasy dają `nowa_gra()` (plansza od nowa, życia), `krok(zbocza)` (logika jednego ticku w fazie „gra”,
+    korzysta też z `self.trzymane`) i `rysuj(frame)` (plansza). `render()` jest wspólny – podklasy go nie
+    nadpisują. Koniec partii: `self.przegrana()`.
+    """
+
+    przyciski: tuple[str, ...] = ()
+    params = [
+        Param("poziom", "Poziom", "choice", "normalny", options=["latwy", "normalny"]),
+        Param("tempo", "Tempo (ms)", "choice", "100", options=["100", "150"]),
+    ]
+
+    def setup(self) -> None:
+        # Nigdy poniżej 0,1 s: ekran pauzy to klatka bez zmian, a ta przy 0 s nie oddaje pętli zdarzeń HA.
+        self.interval = max(0.1, int(self.p["tempo"]) / 1000)
+        self.latwy = self.p["poziom"] == "latwy"
+        self.trzymane: set[str] = set()
+        self._zbocza: deque[str] = deque(maxlen=8)
+        # Ustawia silnik: woła raz na koniec partii z wynikiem, zwraca True przy nowym rekordzie.
+        self.przy_koncu: Callable[[int], bool] | None = None
+        self.zakonczona = False  # ustawia silnik: gra kończy się w następnym ticku
+        self.przejscie = False
+        self.faza = "czeka"
+        self._tick_fazy = 0
+        self._nowa()
+
+    # ----------------------------------------------------------------- wejście
+    def wcisnij(self, przycisk: str, wcisniety: bool) -> None:
+        """Naciśnięcie (zbocze w kolejce + trzymany) albo puszczenie. Nieznany przycisk – nic."""
+        if przycisk not in PRZYCISKI:
+            return
+        if wcisniety:
+            if przycisk not in self.trzymane:
+                # Zbocze zostaje do następnego ticku także wtedy, gdy przycisk puszczono przed nim (krótkie stuknięcie).
+                self._zbocza.append(przycisk)
+                self.trzymane.add(przycisk)
+        else:
+            self.trzymane.discard(przycisk)
+
+    # -------------------------------------------------------------------- fazy
+    def _ticki(self, sekundy: float) -> int:
+        return max(1, round(sekundy / self.interval))
+
+    def _zmien_faze(self, faza: str) -> None:
+        self.faza = faza
+        self._tick_fazy = 0
+
+    def _nowa(self) -> None:
+        self.wynik = 0
+        self.zycia = 0
+        self.etap = 1
+        self.nowy_rekord = False
+        self.nowa_gra()
+
+    def przegrana(self) -> None:
+        """Koniec partii (śmierć, wygrana, koniec żyć): zgłoszenie wyniku raz, potem ekran wyniku."""
+        if self.faza != "gra":
+            return
+        self.nowy_rekord = False
+        if self.przy_koncu is not None:
+            try:
+                self.nowy_rekord = bool(self.przy_koncu(self.wynik))
+            except Exception:  # noqa: BLE001 - błąd zapisu rekordu nie może zatrzymać gry
+                _LOGGER.exception("Game %s: could not report the score", self.id)
+        self._zmien_faze("koniec")
+
+    def render(self) -> Frame:
+        self.przejscie = False
+        zbocza = list(self._zbocza)
+        self._zbocza.clear()
+        faza = self.faza
+        self._tick_fazy += 1
+        if faza == "czeka":
+            if "start" in zbocza or "a" in zbocza:
+                self._nowa()
+                self._zmien_faze("gra")
+        elif faza == "gra":
+            if "start" in zbocza:
+                self._zmien_faze("pauza")
+            else:
+                self.krok(zbocza)
+        elif faza == "pauza":
+            if "start" in zbocza:
+                self._zmien_faze("gra")
+        elif faza == "koniec":
+            if self._tick_fazy >= self._ticki(KONIEC_S) or (
+                "start" in zbocza and self._tick_fazy >= self._ticki(KONIEC_START_S)
+            ):
+                self._nowa()
+                self._zmien_faze("czeka")
+        if self.faza != faza:
+            self.przejscie = True  # zmiana ekranu (start, pauza, wynik) może zmienić dużo pikseli
+        frame = blank()
+        if self.faza == "koniec":
+            self.rysuj_koniec(frame)
+        else:
+            self.rysuj(frame)
+            if self.faza == "czeka":
+                self.rysuj_start(frame)
+            elif self.faza == "pauza":
+                self.rysuj_pauze(frame)
+        return frame
+
+    # ------------------------------------------------------- metody podklas
+    def nowa_gra(self) -> None:
+        """Plansza od nowa; `wynik`, `etap` i `nowy_rekord` zeruje baza, życia ustawia podklasa."""
+
+    def krok(self, zbocza: list[str]) -> None:
+        """Logika jednego ticku w fazie „gra” (zbocza = przyciski wciśnięte od poprzedniego ticku)."""
+
+    def rysuj(self, frame: Frame) -> None:
+        """Plansza gry."""
+
+    # -------------------------------------------------------- wspólne ekrany
+    def _miga(self) -> bool:
+        return (self._tick_fazy // MIGANIE) % 2 == 0
+
+    def rysuj_start(self, frame: Frame) -> None:
+        """Ekran startowy: plansza + migający trójkąt „graj” na środku."""
+        if self._miga():
+            rysunek(frame, ZNAK_START, 9, 8, WHITE)
+
+    def rysuj_pauze(self, frame: Frame) -> None:
+        """Pauza: plansza + dwa pionowe paski bieli."""
+        for y in range(7, 13):
+            for x in (7, 8, 11, 12):
+                put(frame, x, y, WHITE)
+
+    def rysuj_koniec(self, frame: Frame) -> None:
+        """Wynik cyframi na środku; przy nowym rekordzie nad nim migająca gwiazdka."""
+        if self.nowy_rekord:
+            if self._miga():
+                rysunek(frame, GWIAZDKA, 8, 3, ZOLTY)
+            liczba(frame, self.wynik, 11)
+        else:
+            liczba(frame, self.wynik, 8)
+
+    # ------------------------------------------------------------------ stan
+    def stan(self) -> dict[str, Any]:
+        return {
+            "gra": self.id,
+            "nazwa": self.name,
+            "poziom": self.p["poziom"],
+            "tempo": int(self.p["tempo"]),
+            "faza": self.faza,
+            "wynik": self.wynik,
+            "zycia": self.zycia,
+            "etap": self.etap,
+            "nowy_rekord": self.nowy_rekord,
+        }
+
+
+GRY: dict[str, type[Gra]] = {}
+
+
+def zarejestruj(cls: type[Gra]) -> type[Gra]:
+    GRY[cls.id] = cls
+    return cls
+
+
+def utworz_gre(gra_id: str, params: dict[str, Any] | None = None, seed: int | None = None) -> Gra:
+    try:
+        cls = GRY[gra_id]
+    except KeyError as err:
+        raise ValueError(f"unknown game {gra_id!r}; use one of {', '.join(GRY)}") from err
+    return cls(seed=seed, **(params or {}))
+
+
+def lista_gier() -> list[dict[str, Any]]:
+    return [{**cls.describe(), "przyciski": list(cls.przyciski)} for cls in GRY.values()]
+
+
+# =================================================================== Wąż
+Pole = tuple[int, int]
+PRZECIWNY = {"gora": "dol", "dol": "gora", "lewo": "prawo", "prawo": "lewo"}
+
+
+@zarejestruj
+class Waz(Gra):
+    """Wąż je jabłka i rośnie. Normalny: ściana zabija, krok co 3 ticki (od długości 10 co 2). Łatwy: przejście na
+    drugą stronę, krok co 4 ticki. Skręty z kolejki (do 2 na krok), zawrót o 180° odrzucony."""
+
+    id = "waz"
+    name = "Wąż"
+    icon = "mdi:snake"
+    description = "Wąż zjada jabłka i rośnie. Kierunki skręcają; ogon (i ściana na normalnym) kończy grę."
+    przyciski = ("gora", "dol", "lewo", "prawo", "start")
+    GLOWA, CIALO, JABLKO = WHITE, ZIELONY, CZERWONY
+
+    def nowa_gra(self) -> None:
+        cy = HEIGHT // 2
+        self.body: list[Pole] = [(10, cy), (9, cy), (8, cy)]
+        self.kierunek = "prawo"
+        self._skrety: deque[str] = deque()
+        self._licznik = 0
+        self._smierc = 0
+        self.zycia = 0
+        self._jablko()
+
+    def _jablko(self) -> None:
+        zajete = set(self.body)
+        wolne = [(x, y) for y in range(HEIGHT) for x in range(WIDTH) if (x, y) not in zajete]
+        self.apple: Pole | None = self.rng.choice(wolne) if wolne else None
+
+    def okres(self) -> int:
+        if self.latwy:
+            return 4
+        return 2 if len(self.body) >= 10 else 3
+
+    def krok(self, zbocza: list[str]) -> None:
+        if self._smierc:
+            # Miganie węża (cały wąż zmienia kolor) – tick przejścia; po 4 klatkach ekran wyniku.
+            self._smierc += 1
+            self.przejscie = True
+            if self._smierc > 4:
+                self.przegrana()
+            return
+        for z in zbocza:
+            if z not in KIERUNKI or len(self._skrety) >= 2:
+                continue
+            ostatni = self._skrety[-1] if self._skrety else self.kierunek
+            if z != ostatni and z != PRZECIWNY[ostatni]:  # zawrót i ten sam kierunek nic nie dają
+                self._skrety.append(z)
+        self._licznik += 1
+        if self._licznik < self.okres():
+            return
+        self._licznik = 0
+        if self._skrety:
+            self.kierunek = self._skrety.popleft()
+        dx, dy = KIERUNKI[self.kierunek]
+        x, y = self.body[0][0] + dx, self.body[0][1] + dy
+        if self.latwy:
+            x, y = x % WIDTH, y % HEIGHT
+        elif not (0 <= x < WIDTH and 0 <= y < HEIGHT):
+            self._zgin()
+            return
+        je = (x, y) == self.apple
+        if (x, y) in (self.body if je else self.body[:-1]):  # ogon ucieka z pola, chyba że wąż rośnie
+            self._zgin()
+            return
+        self.body.insert(0, (x, y))
+        if je:
+            self.wynik += 1
+            self._jablko()
+            if self.apple is None:  # wąż na całej planszy = wygrana
+                self.przegrana()
+        else:
+            self.body.pop()
+
+    def _zgin(self) -> None:
+        self._smierc = 1
+        self.przejscie = True
+
+    def rysuj(self, frame: Frame) -> None:
+        if self.apple is not None:
+            put(frame, *self.apple, self.JABLKO)
+        for i, (x, y) in enumerate(self.body):
+            if self._smierc:
+                kolor = CZERWONY if self._smierc % 2 else WHITE
+            else:
+                kolor = self.GLOWA if i == 0 else self.CIALO
+            put(frame, x, y, kolor)
+
+
+
+# =================================================================== Cegły
+# Własne układy etapów: jeden znak = jedna cegła 2×1 px, 10 cegieł w wierszu, wiersze 2–6 kurtyny.
+UKLADY_CEGIEL = (
+    ("##########", "##########", "##########", "##########", "##########"),  # pełne rzędy
+    ("....##....", "..######..", "##########", "..######..", "....##...."),  # romb
+    ("####..####", "####..####", "####..####", "####..####", "####..####"),  # dwa bloki z przerwą
+)
+KOLORY_CEGIEL = (150, 0, 15, 30, 45)  # na wiersz: magenta, czerwony, pomarańczowy, żółty, limonka
+
+
+@zarejestruj
+class Cegly(Gra):
+    """Paletka, piłka i cegły. A wypuszcza piłkę z paletki; trafienie w lewą połowę paletki odbija w lewo, w prawą –
+    w prawo. Trzy własne układy cegieł, potem od nowa; od 3. etapu piłka szybsza."""
+
+    id = "cegly"
+    name = "Cegły"
+    icon = "mdi:wall"
+    description = "Odbijaj piłkę paletką i rozbijaj cegły. A wypuszcza piłkę, kierunki przesuwają paletkę."
+    przyciski = ("lewo", "prawo", "a", "start")
+    PALETKA, PILKA, ZYCIE, ETAP = 90, WHITE, CZERWONY, 100
+
+    def nowa_gra(self) -> None:
+        self.dl = 6 if self.latwy else 4
+        self.px = (WIDTH - self.dl) // 2
+        self.zycia = 5 if self.latwy else 3
+        self._uklad()
+
+    def _uklad(self) -> None:
+        wzor = UKLADY_CEGIEL[(self.etap - 1) % len(UKLADY_CEGIEL)]
+        self.cegly: set[Pole] = {(k, w) for w, wiersz in enumerate(wzor) for k, z in enumerate(wiersz) if z == "#"}
+        self._na_paletke()
+
+    def _na_paletke(self) -> None:
+        self.na_paletce = True
+        self.dx, self.dy = 1, -1
+        self._licznik = 0
+        self.bx, self.by = self.px + (self.dl - 1) // 2, HEIGHT - 2
+
+    def okres(self) -> int:
+        szybko = self.etap >= 3
+        if self.latwy:
+            return 2 if szybko else 3
+        return 1 if szybko else 2
+
+    @staticmethod
+    def cegla(x: int, y: int) -> Pole | None:
+        """Cegła pod pikselem (x, y) albo None."""
+        if 2 <= y <= 6 and 0 <= x < WIDTH:
+            return (x // 2, y - 2)
+        return None
+
+    def krok(self, zbocza: list[str]) -> None:
+        ruch = 0
+        if "lewo" in zbocza or "lewo" in self.trzymane:
+            ruch -= 1
+        if "prawo" in zbocza or "prawo" in self.trzymane:
+            ruch += 1
+        self.px = max(0, min(WIDTH - self.dl, self.px + ruch))
+        if self.na_paletce:
+            self.bx = self.px + (self.dl - 1) // 2
+            if "a" in zbocza:
+                self.na_paletce = False
+                self.dx, self.dy = self.rng.choice((-1, 1)), -1
+            return
+        self._licznik += 1
+        if self._licznik < self.okres():
+            return
+        self._licznik = 0
+        self._ruch_pilki()
+
+    def _ruch_pilki(self) -> None:
+        # Najwyżej jedno odbicie i ruch w jednym kroku; drugie odbicie z rzędu = piłka stoi ten krok.
+        for _ in range(2):
+            nx, ny = self.bx + self.dx, self.by + self.dy
+            if not 0 <= nx < WIDTH:
+                self.dx = -self.dx
+                nx = self.bx + self.dx
+            if ny < 1:  # wiersz 0 to licznik żyć i etapów
+                self.dy = 1
+                ny = self.by + 1
+            dol = HEIGHT - 1
+            if ny == dol and self.dy > 0:
+                trafiona = nx if self.px <= nx < self.px + self.dl else self.bx
+                if self.px <= trafiona < self.px + self.dl:
+                    self.dx = -1 if trafiona < self.px + self.dl / 2 else 1
+                    self.dy = -1
+                    continue
+            if ny > dol:
+                self._strata()
+                return
+            c = self.cegla(nx, ny)
+            if c in self.cegly:
+                self.cegly.discard(c)
+                self.wynik += self.etap
+                self.dy = -self.dy
+                if not self.cegly:
+                    self.etap += 1
+                    self.przejscie = True  # nowy układ cegieł: do 100 zmian naraz
+                    self._uklad()
+                    return
+                continue
+            self.bx, self.by = nx, ny
+            return
+
+    def _strata(self) -> None:
+        self.zycia -= 1
+        if self.zycia <= 0:
+            self.przegrana()
+        else:
+            self._na_paletke()
+
+    def rysuj(self, frame: Frame) -> None:
+        for i in range(self.zycia):
+            put(frame, i * 2, 0, self.ZYCIE)
+        for i in range(min(self.etap, 5)):
+            put(frame, WIDTH - 1 - i * 2, 0, self.ETAP)
+        for k, w in self.cegly:
+            put(frame, 2 * k, 2 + w, KOLORY_CEGIEL[w])
+            put(frame, 2 * k + 1, 2 + w, KOLORY_CEGIEL[w])
+        for x in range(self.px, self.px + self.dl):
+            put(frame, x, HEIGHT - 1, self.PALETKA)
+        put(frame, self.bx, self.by, self.PILKA)
+
+
+# =================================================================== Obrona
+# Własne kształty kosmitów (3×2, bez animacji „nóżek”), rodzaj na rząd formacji, i własne kolory.
+KSZTALTY_KOSMITOW = (("###", "#.#"), (".#.", "###"), ("#.#", ".#."))
+KOLORY_KOSMITOW = (165, 90, 30)  # różowy, turkusowy, żółty
+# Fale: x lewego piksela kosmity w rzędzie (0–2) formacji; rzędy co 3 wiersze. Własne układy.
+FALE = (
+    ((0, 4, 8, 12), (0, 4, 8, 12), (0, 4, 8, 12)),  # siatka 4 × 3
+    ((0, 4, 8, 12), (2, 6, 10), (4, 8)),  # klin
+    ((0, 4, 10, 14), (0, 4, 10, 14), (0, 4, 10, 14)),  # dwa bloki z przerwą
+)
+OSLONY_X = (2, 8, 14)  # trzy płaskie osłony 4×2 w wierszach 15–16
+KONIEC_KOSMITOW = 14  # kosmita dotyka tego wiersza = koniec gry
+
+
+@zarejestruj
+class Obrona(Gra):
+    """Działo na dole, formacja własnych kosmitów schodzi i strzela, osłony kruszą się po pikselu. Formacja
+    przesuwa się rząd po rzędzie (jeden rząd na tick), na krawędzi schodzi o wiersz i zawraca."""
+
+    id = "obrona"
+    name = "Obrona"
+    icon = "mdi:shield-half-full"
+    description = "Broń się przed falami kosmitów. Kierunki przesuwają działo, A strzela; osłony kruszą się."
+    przyciski = ("lewo", "prawo", "a", "start")
+    DZIALO, POCISK, POCISK_KOSMITY, OSLONA, ETAP = ZIELONY, WHITE, CZERWONY, 15, 100
+    PREDKOSC_POCISKU = 2  # piksele na tick
+    GORA_FORMACJI = 1  # wiersz górnego rzędu pierwszej fali (wiersz 0 = życia i fala)
+    # Ticki między krokami formacji: normalny, łatwy. Plan miał 6 i 9 przy pocisku 1 px – formacja (5 px ruchu w bok)
+    # schodziła do wiersza 14 w ok. 13 s i autopilot nie zestrzeliwał fali ani razu na 20 prób (kurtyna-gry, faza 4).
+    OKRES_FORMACJI = (8, 12)
+
+    def nowa_gra(self) -> None:
+        self.zycia = 5 if self.latwy else 3
+        self.cx = (WIDTH - 3) // 2
+        self._fala()
+
+    def _fala(self) -> None:
+        wzor = FALE[(self.etap - 1) % len(FALE)]
+        self.kosmici: list[tuple[int, int]] = [(x, w) for w, xs in enumerate(wzor) for x in xs]
+        szer = max(x for x, _ in self.kosmici) + 3
+        self.fx = (WIDTH - szer) // 2
+        self.fy = self.GORA_FORMACJI + min(self.etap - 1, 3)  # każda fala o wiersz niżej, najwyżej o 3
+        self.rx = [0, 0, 0]
+        self.ry = [0, 0, 0]
+        self.kier = 1
+        self._zabici = 0
+        self._krok_wiersz = 3  # 3 = krok skończony, czeka na okres
+        self._krok_dol = False
+        self._licznik = 0
+        self._strzal = 0
+        self.pocisk: Pole | None = None
+        self.pociski_kosmitow: list[Pole] = []
+        self.oslony: set[Pole] = {(x0 + i, y) for x0 in OSLONY_X for i in range(4) for y in (15, 16)}
+
+    # ----------------------------------------------------------- położenie
+    def pozycja(self, kosmita: tuple[int, int]) -> Pole:
+        x, w = kosmita
+        return self.fx + self.rx[w] + x, self.fy + self.ry[w] + 3 * w
+
+    def piksele(self, kosmita: tuple[int, int]):
+        x0, y0 = self.pozycja(kosmita)
+        for dy, wiersz in enumerate(KSZTALTY_KOSMITOW[kosmita[1]]):
+            for dx, z in enumerate(wiersz):
+                if z == "#":
+                    yield x0 + dx, y0 + dy
+
+    def kosmita_na(self, x: int, y: int) -> tuple[int, int] | None:
+        for k in self.kosmici:
+            if (x, y) in set(self.piksele(k)):
+                return k
+        return None
+
+    def okres(self) -> int:
+        baza = self.OKRES_FORMACJI[1 if self.latwy else 0] - (self.etap - 1) // len(FALE)  # co 3 fale szybciej
+        rzedy = len({w for _, w in self.kosmici})
+        return max(2, rzedy, baza - self._zabici // 3)
+
+    # ------------------------------------------------------------------ tick
+    def krok(self, zbocza: list[str]) -> None:
+        if "lewo" in zbocza or "lewo" in self.trzymane:
+            self.cx = max(0, self.cx - 1)
+        if "prawo" in zbocza or "prawo" in self.trzymane:
+            self.cx = min(WIDTH - 3, self.cx + 1)
+        self._ruch_formacji()
+        if self.faza != "gra":
+            return
+        if "a" in zbocza and self.pocisk is None:
+            self.pocisk = (self.cx + 1, HEIGHT - 1)
+        for _ in range(self.PREDKOSC_POCISKU):  # po pikselu, żeby pocisk nie przeskoczył kosmity ani osłony
+            if self.pocisk is None:
+                break
+            self.pocisk = (self.pocisk[0], self.pocisk[1] - 1)
+            self._ruch_pocisku()
+            if self.przejscie:
+                return
+        self._strzaly_kosmitow()
+
+    def _ruch_formacji(self) -> None:
+        self._licznik += 1
+        if self._krok_wiersz >= 3:
+            if self._licznik < self.okres():
+                return
+            self._licznik = 1
+            self._krok_wiersz = 0
+            xs = [x for k in self.kosmici for x, _ in self.piksele(k)]
+            self._krok_dol = (self.kier > 0 and max(xs) >= WIDTH - 1) or (self.kier < 0 and min(xs) <= 0)
+        rzedy = sorted({w for _, w in self.kosmici}, reverse=True)  # od dołu, jeden rząd na tick
+        while self._krok_wiersz < 3 and (2 - self._krok_wiersz) not in rzedy:
+            self._krok_wiersz += 1
+        if self._krok_wiersz >= 3:
+            return
+        w = 2 - self._krok_wiersz
+        if self._krok_dol:
+            self.ry[w] += 1
+        else:
+            self.rx[w] += self.kier
+        self._krok_wiersz += 1
+        if self._krok_wiersz >= 3:
+            for r in range(3):  # puste rzędy idą z resztą (żeby kolejne fale się nie rozjechały)
+                if r not in rzedy:
+                    self.ry[r] += 1 if self._krok_dol else 0
+                    self.rx[r] += 0 if self._krok_dol else self.kier
+            if self._krok_dol:
+                self.kier = -self.kier
+        if any(y >= KONIEC_KOSMITOW for k in self.kosmici for _, y in self.piksele(k)):
+            self.przegrana()
+
+    def _ruch_pocisku(self) -> None:
+        if self.pocisk is None:
+            return
+        x, y = self.pocisk
+        if y < 1:
+            self.pocisk = None
+            return
+        if (x, y) in self.oslony:
+            self.oslony.discard((x, y))  # osłona kruszy się od dołu
+            self.pocisk = None
+            return
+        k = self.kosmita_na(x, y)
+        if k is not None:
+            self.kosmici.remove(k)
+            self._zabici += 1
+            self.wynik += self.etap
+            self.pocisk = None
+            if not self.kosmici:
+                self.etap += 1
+                self.przejscie = True  # nowa fala rysuje się naraz
+                self._fala()
+
+    def _strzaly_kosmitow(self) -> None:
+        self._strzal += 1
+        if self._strzal >= (30 if self.latwy else 15) and self.kosmici:
+            self._strzal = 0
+            najnizsi = [k for k in self.kosmici if not any(o[0] == k[0] and o[1] > k[1] for o in self.kosmici)]
+            x0, y0 = self.pozycja(self.rng.choice(najnizsi))
+            self.pociski_kosmitow.append((x0 + 1, y0 + 2))
+        if self.t % 2:
+            return
+        nowe = []
+        for x, y in self.pociski_kosmitow:
+            y += 1
+            if (x, y) in self.oslony:
+                self.oslony.discard((x, y))  # i od góry
+                continue
+            if y == HEIGHT - 1 and self.cx <= x < self.cx + 3:
+                self._trafione_dzialo()
+                return
+            if y < HEIGHT:
+                nowe.append((x, y))
+        self.pociski_kosmitow = nowe
+
+    def _trafione_dzialo(self) -> None:
+        self.zycia -= 1
+        self.pociski_kosmitow = []
+        self.pocisk = None
+        if self.zycia <= 0:
+            self.przegrana()
+
+    def rysuj(self, frame: Frame) -> None:
+        for i in range(self.zycia):
+            put(frame, i * 2, 0, self.DZIALO)
+        for i in range(min(self.etap, 5)):
+            put(frame, WIDTH - 1 - i * 2, 0, self.ETAP)
+        for x, y in self.oslony:
+            put(frame, x, y, self.OSLONA)
+        for k in self.kosmici:
+            for x, y in self.piksele(k):
+                put(frame, x, y, KOLORY_KOSMITOW[k[1]])
+        for x, y in self.pociski_kosmitow:
+            put(frame, x, y, self.POCISK_KOSMITY)
+        if self.pocisk is not None:
+            put(frame, *self.pocisk, self.POCISK)
+        for x in range(self.cx, self.cx + 3):
+            put(frame, x, HEIGHT - 1, self.DZIALO)
+
+
+# =================================================================== Pamięć kolorów
+# Strzałki przy brzegach: (x, y lewego górnego rogu, rysunek, kolor). Kolory pomarańczowy, fioletowy, turkusowy,
+# różowy – nie cztery ćwiartki czerwona / zielona / niebieska / żółta.
+STRZALKI: dict[str, tuple[int, int, tuple[str, ...], int]] = {
+    "gora": (8, 1, ("..#..", ".###.", "#####"), 15),
+    "dol": (8, 16, ("#####", ".###.", "..#.."), 140),
+    "lewo": (1, 8, ("..#", ".##", "###", ".##", "..#"), 90),
+    "prawo": (16, 8, ("#..", "##.", "###", "##.", "#.."), 165),
+}
+
+
+# Strzałka bez podświetlenia: grot i dwa rogi podstawy (3 piksele).
+KONTURY: dict[str, list[str]] = {
+    "gora": ["..#..", ".....", "#...#"],
+    "dol": ["#...#", ".....", "..#.."],
+    "lewo": ["..#", "...", "#..", "...", "..#"],
+    "prawo": ["#..", "...", "..#", "...", "#.."],
+}
+
+
+@zarejestruj
+class Pamiec(Gra):
+    """Kurtyna pokazuje coraz dłuższą sekwencję strzałek, gracz powtarza ją kierunkami. Łatwy: wolniej i raz na
+    rundę pokaz jeszcze raz po błędzie."""
+
+    id = "pamiec"
+    name = "Pamięć kolorów"
+    icon = "mdi:palette"
+    description = "Zapamiętaj, które strzałki zaświeciły, i powtórz je kierunkami. Co rundę jedna strzałka więcej."
+    przyciski = ("gora", "dol", "lewo", "prawo", "start")
+    ODPOWIEDZ_TICKI = 3  # tyle świeci naciśnięta strzałka
+    CISZA_S = 10.0  # tyle bez naciśnięcia w kolejce gracza = błąd
+
+    def nowa_gra(self) -> None:
+        self.zycia = 0
+        self.seq: list[str] = [self.rng.choice(list(STRZALKI))]
+        self._powtorka = False
+        self._pokaz()
+
+    def _tempo(self) -> tuple[int, int]:
+        if self.latwy:
+            return 9, 4
+        return (4, 2) if self.etap >= 8 else (6, 3)
+
+    def _pokaz(self) -> None:
+        self.tryb = "pokaz"
+        self.idx = 0
+        swieci, przerwa = self._tempo()
+        self._licznik = -2 * przerwa  # chwila ciszy przed pokazem
+        self.swieci: str | None = None
+        self._swieci_do = 0
+
+    def krok(self, zbocza: list[str]) -> None:
+        if self.tryb == "pokaz":
+            self._krok_pokazu()  # naciśnięcia w trakcie pokazu się nie liczą (zbocza przepadają)
+            return
+        if self.tryb == "nastepna":  # odpowiedź jeszcze świeci, potem pokaz dłuższej sekwencji
+            self._licznik += 1
+            if self._licznik >= self.ODPOWIEDZ_TICKI:
+                self._pokaz()
+            elif self._licznik > self._swieci_do:
+                self.swieci = None
+            return
+        self._licznik += 1
+        if self.swieci is not None and self._licznik >= self._swieci_do:
+            self.swieci = None
+        kierunki = [z for z in zbocza if z in STRZALKI]
+        if not kierunki:
+            if self._licznik - self._od_nacisku >= self._ticki(self.CISZA_S):
+                self._blad()
+            return
+        k = kierunki[0]
+        self.swieci, self._swieci_do, self._od_nacisku = k, self._licznik + self.ODPOWIEDZ_TICKI, self._licznik
+        if k != self.seq[self.idx]:
+            self._blad()
+            return
+        self.idx += 1
+        if self.idx == len(self.seq):
+            self.wynik += 1
+            self.etap += 1
+            self._powtorka = False
+            self.seq.append(self.rng.choice(list(STRZALKI)))
+            self.tryb = "nastepna"
+            self._licznik, self._swieci_do = 0, self.ODPOWIEDZ_TICKI
+
+    def _krok_pokazu(self) -> None:
+        swieci, przerwa = self._tempo()
+        self._licznik += 1
+        if self._licznik < 0:
+            self.swieci = None
+            return
+        n, w_kroku = divmod(self._licznik, swieci + przerwa)
+        if n >= len(self.seq):
+            self.tryb = "gracz"
+            self.idx = 0
+            self.swieci = None
+            self._licznik = self._od_nacisku = 0
+            return
+        self.swieci = self.seq[n] if w_kroku < swieci else None
+
+    def _blad(self) -> None:
+        if self.latwy and not self._powtorka:
+            self._powtorka = True  # raz na rundę: pokaz tej samej sekwencji jeszcze raz
+            self._pokaz()
+            return
+        self.przegrana()
+
+    def rysuj(self, frame: Frame) -> None:
+        for k, (x, y, wiersze, kolor) in STRZALKI.items():
+            if k == self.swieci:
+                rysunek(frame, list(wiersze), x, y, kolor)
+                for dy in range(6):
+                    for dx in range(6):
+                        put(frame, 7 + dx, 7 + dy, kolor)
+            else:
+                rysunek(frame, KONTURY[k], x, y, kolor)

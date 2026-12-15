@@ -15,9 +15,18 @@ CONF_PROFILE = "profile"
 
 PANEL_URL = "curtain-studio"
 PANEL_COMPONENT = "curtain-studio-panel"
+# The "Gry" page (games): every signed-in user, no admin.
+PANEL_GRY_URL = "curtain-games"
+PANEL_GRY_COMPONENT = "curtain-studio-gry"
 STATIC_URL = "/curtain_studio_static"
 
 SIGNAL_STATUS = "curtain_studio_status_{}"
+# Game state (score, lives, phase) for the "Gry" panel; never through the entity status (recorder rows).
+SIGNAL_GRA = f"{DOMAIN}_gra_{{}}"
+# Players or records changed (rekordy.py, saved to .storage/curtain_studio.gry).
+SIGNAL_REKORDY = f"{DOMAIN}_rekordy"
+# A game ends by itself after this many seconds without a button press, and the curtain gets back what it showed.
+GRA_BEZCZYNNOSC_S = 120
 
 # Upload pacing profiles (seconds). "safe" reproduces Hello Fairy's captured timing.
 PROFILES: dict[str, dict[str, float]] = {

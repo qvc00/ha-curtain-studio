@@ -16,8 +16,10 @@ from homeassistant.core import CoreState, HomeAssistant, ServiceCall, ServiceRes
 from homeassistant.exceptions import ConfigEntryError, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util import dt as dt_util
 
 from . import calibration
 from . import protocol as proto
@@ -29,14 +31,19 @@ from .const import (
     HF_DOMAIN,
     MOVEMENTS,
     PANEL_COMPONENT,
+    PANEL_GRY_COMPONENT,
+    PANEL_GRY_URL,
     PANEL_URL,
     PROFILES,
+    SIGNAL_REKORDY,
     STATIC_URL,
 )
 from .font import FONTS
 from .gallery import CATEGORIES
+from .gry import GRY
 from .library import Library
 from .player import EXPERIMENTS, CurtainEngine
+from .rekordy import MAX_IMIE, Rekordy
 from .render import image_to_frames, render_clock, render_marquee, render_static, validate_frame
 from .scheduler import Scheduler
 from .home import HOME_SCHEMA, action_from_service as home_action_from_service
@@ -45,7 +52,7 @@ from .sources import validate_action
 from .transport import NATIVE_SCENES, PAUSE_KEYS
 
 _LOGGER = logging.getLogger(__name__)
-VERSION = "2.3.0+dk.5"
+VERSION = "2.3.0+dk.6"
 PLATFORMS = [
     Platform.BUTTON,
     Platform.LIGHT,
@@ -254,6 +261,15 @@ EFFECT_SCHEMA = vol.Schema(
         vol.Required("effect"): cv.string,
         vol.Optional("params", default=dict): dict,
         vol.Optional("duration"): vol.All(vol.Coerce(float), vol.Range(1, 7 * 86400)),
+    }
+)
+GAME_SCHEMA = vol.Schema(
+    {
+        CURTAIN: cv.string,
+        vol.Required("game"): vol.In(list(GRY)),
+        vol.Optional("level", default="normalny"): vol.In(["latwy", "normalny"]),
+        vol.Optional("tempo", default=100): vol.All(vol.Coerce(int), vol.In([100, 150])),
+        vol.Optional("player"): vol.Any(None, vol.All(cv.string, vol.Length(max=MAX_IMIE))),
     }
 )
 PICTURE_SCHEMA = vol.Schema(
@@ -493,6 +509,22 @@ async def _register_services(hass: HomeAssistant) -> None:
     async def show_effect(call: ServiceCall) -> None:
         await _play(call, {"type": "effect", "effect": call.data["effect"], "params": call.data["params"]})
 
+    async def play_game(call: ServiceCall) -> None:
+        """A game on the curtain (voice, automations); buttons come from the "Gry" panel."""
+        d = call.data
+        engine = resolve_engine(hass, d.get("curtain"))
+        try:
+            await engine.graj(
+                d["game"],
+                poziom=d["level"],
+                tempo=d["tempo"],
+                przy_koncu=przy_koncu_dla(hass, d["game"], d["level"]),
+                origin="manual",
+                gracz=d.get("player") or None,
+            )
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+
     async def show_picture(call: ServiceCall) -> None:
         action = {"type": "gallery", "id": call.data["picture"]}
         for key in ("movement", "speed"):
@@ -521,6 +553,7 @@ async def _register_services(hass: HomeAssistant) -> None:
         await hass.data[DOMAIN]["scheduler"].resume()
 
     hass.services.async_register(DOMAIN, "show_effect", show_effect, schema=EFFECT_SCHEMA)
+    hass.services.async_register(DOMAIN, "play_game", play_game, schema=GAME_SCHEMA)
     hass.services.async_register(DOMAIN, "show_picture", show_picture, schema=PICTURE_SCHEMA)
     hass.services.async_register(DOMAIN, "play", play, schema=PLAY_SCHEMA)
     hass.services.async_register(DOMAIN, "scene", scene, schema=SCENE_SCHEMA)
@@ -711,6 +744,29 @@ async def ws_play(hass: HomeAssistant, connection, msg) -> None:
 
 
 from .ws import EXTRA_WS  # noqa: E402
+from .ws_gry import GRY_WS  # noqa: E402
+
+
+# ------------------------------------------------------------------------------ games
+@callback
+def zapisz_rekordy(hass: HomeAssistant) -> None:
+    """Players or records changed: save soon (a burst of changes = one write) and tell the panels."""
+    data = hass.data[DOMAIN]
+    data["rekordy_store"].async_delay_save(data["rekordy"].dane, 2)
+    async_dispatcher_send(hass, SIGNAL_REKORDY)
+
+
+def przy_koncu_dla(hass: HomeAssistant, gra_id: str, poziom: str):
+    """End-of-round callback for engine.graj(): (score, player at that moment) → True for a new record."""
+
+    @callback
+    def przy_koncu(wynik: int, gracz: str | None) -> bool:
+        nowy = hass.data[DOMAIN]["rekordy"].zglos(gra_id, poziom, gracz, wynik, dt_util.now().date().isoformat())
+        if nowy:
+            zapisz_rekordy(hass)
+        return nowy
+
+    return przy_koncu
 
 
 # ------------------------------------------------------------------------------ setup
@@ -726,13 +782,20 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     store: Store = Store(hass, 1, f"{DOMAIN}.calibration")
     data["calibration_store"] = store
     stored = await store.async_load() or {}
+    rekordy_store: Store = Store(hass, 1, f"{DOMAIN}.gry")
+    data["rekordy_store"] = rekordy_store
+    try:
+        data["rekordy"] = Rekordy(await rekordy_store.async_load())
+    except (ValueError, TypeError, AttributeError) as err:  # never block the integration over the games file
+        _LOGGER.warning("Curtain Studio: games records ignored (%s), starting with an empty table", err)
+        data["rekordy"] = Rekordy()
     try:
         calibration.AKTYWNA.ustaw(stored.get("points") or calibration.PUNKTY_NEUTRALNE, bool(stored.get("solid")))
     except (ValueError, TypeError, AttributeError) as err:
         _LOGGER.warning("Curtain Studio: stored calibration ignored (%s), using the neutral table", err)
         calibration.AKTYWNA.ustaw(calibration.PUNKTY_NEUTRALNE, False)
     await _register_services(hass)
-    for cmd in (ws_info, ws_subscribe, ws_render, ws_convert, ws_play, *EXTRA_WS):
+    for cmd in (ws_info, ws_subscribe, ws_render, ws_convert, ws_play, *EXTRA_WS, *GRY_WS):
         websocket_api.async_register_command(hass, cmd)
 
     async def _start_scheduler(_event=None) -> None:
@@ -747,14 +810,25 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await hass.http.async_register_static_paths(
         [StaticPathConfig(STATIC_URL, str(frontend_dir), False)]
     )
+    wersja = await hass.async_add_executor_job(_frontend_hash)
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=PANEL_URL,
         webcomponent_name=PANEL_COMPONENT,
-        module_url=f"{STATIC_URL}/panel.js?v={await hass.async_add_executor_job(_frontend_hash)}",
+        module_url=f"{STATIC_URL}/panel.js?v={wersja}",
         sidebar_title="Curtain Studio",
         sidebar_icon="mdi:string-lights",
         require_admin=True,
+        embed_iframe=False,
+    )
+    await panel_custom.async_register_panel(
+        hass,
+        frontend_url_path=PANEL_GRY_URL,
+        webcomponent_name=PANEL_GRY_COMPONENT,
+        module_url=f"{STATIC_URL}/gry.js?v={wersja}",
+        sidebar_title="Gry",
+        sidebar_icon="mdi:gamepad-variant",
+        require_admin=False,
         embed_iframe=False,
     )
     return True
