@@ -650,3 +650,121 @@ class Obrona(Gra):
             put(frame, *self.pocisk, self.POCISK)
         for x in range(self.cx, self.cx + 3):
             put(frame, x, HEIGHT - 1, self.DZIALO)
+
+
+# =================================================================== Pamięć kolorów
+# Strzałki przy brzegach: (x, y lewego górnego rogu, rysunek, kolor). Kolory pomarańczowy, fioletowy, turkusowy,
+# różowy – nie cztery ćwiartki czerwona / zielona / niebieska / żółta.
+STRZALKI: dict[str, tuple[int, int, tuple[str, ...], int]] = {
+    "gora": (8, 1, ("..#..", ".###.", "#####"), 15),
+    "dol": (8, 16, ("#####", ".###.", "..#.."), 140),
+    "lewo": (1, 8, ("..#", ".##", "###", ".##", "..#"), 90),
+    "prawo": (16, 8, ("#..", "##.", "###", "##.", "#.."), 165),
+}
+
+
+# Strzałka bez podświetlenia: grot i dwa rogi podstawy (3 piksele).
+KONTURY: dict[str, list[str]] = {
+    "gora": ["..#..", ".....", "#...#"],
+    "dol": ["#...#", ".....", "..#.."],
+    "lewo": ["..#", "...", "#..", "...", "..#"],
+    "prawo": ["#..", "...", "..#", "...", "#.."],
+}
+
+
+@zarejestruj
+class Pamiec(Gra):
+    """Kurtyna pokazuje coraz dłuższą sekwencję strzałek, gracz powtarza ją kierunkami. Łatwy: wolniej i raz na
+    rundę pokaz jeszcze raz po błędzie."""
+
+    id = "pamiec"
+    name = "Pamięć kolorów"
+    icon = "mdi:palette"
+    description = "Zapamiętaj, które strzałki zaświeciły, i powtórz je kierunkami. Co rundę jedna strzałka więcej."
+    przyciski = ("gora", "dol", "lewo", "prawo", "start")
+    ODPOWIEDZ_TICKI = 3  # tyle świeci naciśnięta strzałka
+    CISZA_S = 10.0  # tyle bez naciśnięcia w kolejce gracza = błąd
+
+    def nowa_gra(self) -> None:
+        self.zycia = 0
+        self.seq: list[str] = [self.rng.choice(list(STRZALKI))]
+        self._powtorka = False
+        self._pokaz()
+
+    def _tempo(self) -> tuple[int, int]:
+        if self.latwy:
+            return 9, 4
+        return (4, 2) if self.etap >= 8 else (6, 3)
+
+    def _pokaz(self) -> None:
+        self.tryb = "pokaz"
+        self.idx = 0
+        swieci, przerwa = self._tempo()
+        self._licznik = -2 * przerwa  # chwila ciszy przed pokazem
+        self.swieci: str | None = None
+        self._swieci_do = 0
+
+    def krok(self, zbocza: list[str]) -> None:
+        if self.tryb == "pokaz":
+            self._krok_pokazu()  # naciśnięcia w trakcie pokazu się nie liczą (zbocza przepadają)
+            return
+        if self.tryb == "nastepna":  # odpowiedź jeszcze świeci, potem pokaz dłuższej sekwencji
+            self._licznik += 1
+            if self._licznik >= self.ODPOWIEDZ_TICKI:
+                self._pokaz()
+            elif self._licznik > self._swieci_do:
+                self.swieci = None
+            return
+        self._licznik += 1
+        if self.swieci is not None and self._licznik >= self._swieci_do:
+            self.swieci = None
+        kierunki = [z for z in zbocza if z in STRZALKI]
+        if not kierunki:
+            if self._licznik - self._od_nacisku >= self._ticki(self.CISZA_S):
+                self._blad()
+            return
+        k = kierunki[0]
+        self.swieci, self._swieci_do, self._od_nacisku = k, self._licznik + self.ODPOWIEDZ_TICKI, self._licznik
+        if k != self.seq[self.idx]:
+            self._blad()
+            return
+        self.idx += 1
+        if self.idx == len(self.seq):
+            self.wynik += 1
+            self.etap += 1
+            self._powtorka = False
+            self.seq.append(self.rng.choice(list(STRZALKI)))
+            self.tryb = "nastepna"
+            self._licznik, self._swieci_do = 0, self.ODPOWIEDZ_TICKI
+
+    def _krok_pokazu(self) -> None:
+        swieci, przerwa = self._tempo()
+        self._licznik += 1
+        if self._licznik < 0:
+            self.swieci = None
+            return
+        n, w_kroku = divmod(self._licznik, swieci + przerwa)
+        if n >= len(self.seq):
+            self.tryb = "gracz"
+            self.idx = 0
+            self.swieci = None
+            self._licznik = self._od_nacisku = 0
+            return
+        self.swieci = self.seq[n] if w_kroku < swieci else None
+
+    def _blad(self) -> None:
+        if self.latwy and not self._powtorka:
+            self._powtorka = True  # raz na rundę: pokaz tej samej sekwencji jeszcze raz
+            self._pokaz()
+            return
+        self.przegrana()
+
+    def rysuj(self, frame: Frame) -> None:
+        for k, (x, y, wiersze, kolor) in STRZALKI.items():
+            if k == self.swieci:
+                rysunek(frame, list(wiersze), x, y, kolor)
+                for dy in range(6):
+                    for dx in range(6):
+                        put(frame, 7 + dx, 7 + dy, kolor)
+            else:
+                rysunek(frame, KONTURY[k], x, y, kolor)

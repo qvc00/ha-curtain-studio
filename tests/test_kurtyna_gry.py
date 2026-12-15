@@ -536,6 +536,87 @@ for poziom in ("normalny", "latwy"):
     sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
             f"Obrona {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, {przejscia} przejść, {partie} partii")
 
+
+# =================================================================== Pamięć kolorów
+def do_kolejki_gracza(g, limit: int = 2000) -> list[str]:
+    """Ticki do końca pokazu; zwraca kierunki, które świeciły (bez powtórzeń z rzędu)."""
+    widziane: list[str] = []
+    poprzedni = None
+    for _ in range(limit):
+        if g.tryb == "gracz":
+            break
+        tick(g)
+        if g.swieci and g.swieci != poprzedni:
+            widziane.append(g.swieci)
+        poprzedni = g.swieci
+    return widziane
+
+
+def powtorz(g, sekwencja: list[str]) -> None:
+    for k in sekwencja:
+        stuknij(g, k)
+        tick(g, 4)
+
+
+m = G.utworz_gre("pamiec", seed=8)
+do_gry(m)
+sprawdz(len(m.seq) == 1 and m.tryb == "pokaz" and m.etap == 1, "Pamięć: runda 1, jedna strzałka, najpierw pokaz")
+pokazane = do_kolejki_gracza(m)
+sprawdz(pokazane == m.seq, f"pokaz świeci sekwencję ({pokazane} = {m.seq})")
+zgodne = []
+for runda in range(1, 4):
+    powtorz(m, m.seq)
+    sprawdz(m.wynik == runda and len(m.seq) == runda + 1 and m.etap == runda + 1,
+            f"runda {runda} dobrze → sekwencja o 1 dłuższa ({len(m.seq)}), wynik {m.wynik}")
+    zgodne.append(do_kolejki_gracza(m) == m.seq)
+sprawdz(all(zgodne), f"pokaz każdej rundy świeci całą sekwencję ({zgodne})")
+seq = list(m.seq)
+zly = next(k for k in G.STRZALKI if k != seq[0])
+stuknij(m, zly)
+tick(m)
+sprawdz(m.faza == "koniec" and m.wynik == 3, f"normalny: błąd kończy grę ({m.faza}, wynik {m.wynik})")
+
+m = G.utworz_gre("pamiec", seed=8)
+do_gry(m)
+m.wcisnij(m.seq[0], True)  # naciśnięcie w trakcie pokazu
+tick(m)
+m.wcisnij(m.seq[0], False)
+do_kolejki_gracza(m)
+sprawdz(m.idx == 0 and m.wynik == 0 and m.faza == "gra", "naciśnięcia w trakcie pokazu się nie liczą")
+tick(m, round(10 / 0.1) + 1)
+sprawdz(m.faza == "koniec", f"10 s ciszy w kolejce gracza = błąd ({m.faza})")
+
+m = G.utworz_gre("pamiec", {"poziom": "latwy"}, seed=8)
+do_gry(m)
+sprawdz(m._tempo() == (9, 4), "łatwy: świeci 9 ticków, przerwa 4")
+do_kolejki_gracza(m)
+zly = next(k for k in G.STRZALKI if k != m.seq[0])
+stuknij(m, zly)
+tick(m)
+sprawdz(m.faza == "gra" and m.tryb == "pokaz" and m._powtorka, "łatwy: pierwszy błąd = pokaz jeszcze raz")
+pokazane = do_kolejki_gracza(m)
+sprawdz(pokazane == m.seq, "…tej samej sekwencji")
+stuknij(m, zly)
+tick(m)
+sprawdz(m.faza == "koniec", "łatwy: drugi błąd w rundzie = koniec")
+m = G.utworz_gre("pamiec", {"poziom": "latwy"}, seed=8)
+do_gry(m)
+do_kolejki_gracza(m)
+stuknij(m, next(k for k in G.STRZALKI if k != m.seq[0]))
+tick(m)
+do_kolejki_gracza(m)
+powtorz(m, m.seq)
+sprawdz(m.wynik == 1 and not m._powtorka, "łatwy: powtórka odnawia się w nowej rundzie")
+m.etap = 8
+m.latwy = False
+sprawdz(m._tempo() == (4, 2), "normalny od rundy 8: świeci 4, przerwa 2")
+sprawdz(set(k[3] for k in G.STRZALKI.values()) == {15, 140, 90, 165}, "kolory: pomarańczowy, fioletowy, turkusowy, różowy")
+
+for poziom in ("normalny", "latwy"):
+    najwiecej, przejscia, partie = budzet("pamiec", poziom)
+    sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
+            f"Pamięć {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, {przejscia} przejść, {partie} partii")
+
 print()
 if BLEDY:
     print(f"BŁĘDY: {len(BLEDY)}")
