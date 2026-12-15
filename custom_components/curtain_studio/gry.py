@@ -21,7 +21,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .animacje import LIMIT_ZMIAN  # ta sama reguła co własne animacje: ≤ 79 zmian = jedna wiadomość Bluetooth
-from .const import WHITE, WIDTH
+from .const import HEIGHT, WHITE, WIDTH
 from .effects import Effect, Frame, Param, blank, put
 from .font import FONTS, text_mask
 
@@ -34,7 +34,7 @@ KIERUNKI: dict[str, tuple[int, int]] = {"gora": (0, -1), "dol": (0, 1), "lewo": 
 KONIEC_S = 10.0  # tyle trwa ekran z wynikiem
 KONIEC_START_S = 1.0  # Start na ekranie wyniku działa dopiero po tylu sekundach (żeby nie przeskoczyć wyniku)
 MIGANIE = 5  # znak „gotowe” i gwiazdka rekordu zmieniają się co tyle ticków
-ZOLTY = 30
+CZERWONY, ZOLTY, ZIELONY = 0, 30, 60
 
 ZNAK_START = ["#..", "##.", "###", "##.", "#.."]  # trójkąt „graj” na środku ekranu startowego
 GWIAZDKA = ["..#..", ".###.", "#####", ".###.", ".#.#."]
@@ -236,4 +236,96 @@ def utworz_gre(gra_id: str, params: dict[str, Any] | None = None, seed: int | No
 
 def lista_gier() -> list[dict[str, Any]]:
     return [{**cls.describe(), "przyciski": list(cls.przyciski)} for cls in GRY.values()]
+
+
+# =================================================================== Wąż
+Pole = tuple[int, int]
+PRZECIWNY = {"gora": "dol", "dol": "gora", "lewo": "prawo", "prawo": "lewo"}
+
+
+@zarejestruj
+class Waz(Gra):
+    """Wąż je jabłka i rośnie. Normalny: ściana zabija, krok co 3 ticki (od długości 10 co 2). Łatwy: przejście na
+    drugą stronę, krok co 4 ticki. Skręty z kolejki (do 2 na krok), zawrót o 180° odrzucony."""
+
+    id = "waz"
+    name = "Wąż"
+    icon = "mdi:snake"
+    description = "Wąż zjada jabłka i rośnie. Kierunki skręcają; ogon (i ściana na normalnym) kończy grę."
+    przyciski = ("gora", "dol", "lewo", "prawo", "start")
+    GLOWA, CIALO, JABLKO = WHITE, ZIELONY, CZERWONY
+
+    def nowa_gra(self) -> None:
+        cy = HEIGHT // 2
+        self.body: list[Pole] = [(10, cy), (9, cy), (8, cy)]
+        self.kierunek = "prawo"
+        self._skrety: deque[str] = deque()
+        self._licznik = 0
+        self._smierc = 0
+        self.zycia = 0
+        self._jablko()
+
+    def _jablko(self) -> None:
+        zajete = set(self.body)
+        wolne = [(x, y) for y in range(HEIGHT) for x in range(WIDTH) if (x, y) not in zajete]
+        self.apple: Pole | None = self.rng.choice(wolne) if wolne else None
+
+    def okres(self) -> int:
+        if self.latwy:
+            return 4
+        return 2 if len(self.body) >= 10 else 3
+
+    def krok(self, zbocza: list[str]) -> None:
+        if self._smierc:
+            # Miganie węża (cały wąż zmienia kolor) – tick przejścia; po 4 klatkach ekran wyniku.
+            self._smierc += 1
+            self.przejscie = True
+            if self._smierc > 4:
+                self.przegrana()
+            return
+        for z in zbocza:
+            if z not in KIERUNKI or len(self._skrety) >= 2:
+                continue
+            ostatni = self._skrety[-1] if self._skrety else self.kierunek
+            if z != ostatni and z != PRZECIWNY[ostatni]:  # zawrót i ten sam kierunek nic nie dają
+                self._skrety.append(z)
+        self._licznik += 1
+        if self._licznik < self.okres():
+            return
+        self._licznik = 0
+        if self._skrety:
+            self.kierunek = self._skrety.popleft()
+        dx, dy = KIERUNKI[self.kierunek]
+        x, y = self.body[0][0] + dx, self.body[0][1] + dy
+        if self.latwy:
+            x, y = x % WIDTH, y % HEIGHT
+        elif not (0 <= x < WIDTH and 0 <= y < HEIGHT):
+            self._zgin()
+            return
+        je = (x, y) == self.apple
+        if (x, y) in (self.body if je else self.body[:-1]):  # ogon ucieka z pola, chyba że wąż rośnie
+            self._zgin()
+            return
+        self.body.insert(0, (x, y))
+        if je:
+            self.wynik += 1
+            self._jablko()
+            if self.apple is None:  # wąż na całej planszy = wygrana
+                self.przegrana()
+        else:
+            self.body.pop()
+
+    def _zgin(self) -> None:
+        self._smierc = 1
+        self.przejscie = True
+
+    def rysuj(self, frame: Frame) -> None:
+        if self.apple is not None:
+            put(frame, *self.apple, self.JABLKO)
+        for i, (x, y) in enumerate(self.body):
+            if self._smierc:
+                kolor = CZERWONY if self._smierc % 2 else WHITE
+            else:
+                kolor = self.GLOWA if i == 0 else self.CIALO
+            put(frame, x, y, kolor)
 

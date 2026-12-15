@@ -212,6 +212,157 @@ klatki = [tick(g) for _ in range(30)]
 sprawdz(max(G.zmiany(a, b) for a, b in zip(klatki, klatki[1:])) <= G.LIMIT_ZMIAN, "ekran startowy: miganie ≤ 79 zmian")
 sprawdz(len({tuple(k) for k in klatki}) == 2, "ekran startowy miga (dwie różne klatki)")
 
+
+# =================================================================== budżet zmian (wspólne dla gier)
+def budzet(gra_id: str, poziom: str, ticki: int = 3000, seed: int = 7, przyciski=None) -> tuple[int, int, int]:
+    """Losowe wejście przez `ticki` ticków: (największa liczba zmian w fazie „gra” poza przejściem, ticki przejścia
+    w grze, liczba skończonych partii)."""
+    import random
+
+    rng = random.Random(seed)
+    g = G.utworz_gre(gra_id, {"poziom": poziom}, seed=seed)
+    przyciski = przyciski or [p for p in g.przyciski if p != "start"]
+    poprzednia = g.next()
+    najwiecej = przejscia = partie = 0
+    for _ in range(ticki):
+        if g.faza in ("czeka", "koniec") and rng.random() < 0.2:
+            stuknij(g, "start")
+        elif g.faza == "pauza":
+            stuknij(g, "start")
+        elif rng.random() < 0.004:
+            stuknij(g, "start")  # czasem pauza w trakcie gry
+        for p in przyciski:
+            r = rng.random()
+            if r < 0.08:
+                g.wcisnij(p, True)
+            elif r < 0.2:
+                g.wcisnij(p, False)
+        faza = g.faza
+        klatka = g.next()
+        if g.faza == "gra":
+            if g.przejscie:
+                przejscia += 1
+            else:
+                najwiecej = max(najwiecej, G.zmiany(poprzednia, klatka))
+        if faza == "gra" and g.faza == "koniec":
+            partie += 1
+        poprzednia = klatka
+    return najwiecej, przejscia, partie
+
+
+def do_gry(g) -> None:
+    stuknij(g, "start")
+    tick(g)
+
+
+def kroki_weza(g, n: int = 1) -> None:
+    """n kroków węża (każdy to `okres()` ticków)."""
+    for _ in range(n):
+        tick(g, g.okres())
+
+
+# =================================================================== Wąż
+w = G.utworz_gre("waz", seed=3)
+sprawdz(w.body == [(10, 10), (9, 10), (8, 10)] and w.kierunek == "prawo", "Wąż: start – długość 3 na środku, w prawo")
+do_gry(w)
+w.apple = (11, 10)
+w._licznik = 0
+kroki_weza(w)
+sprawdz(len(w.body) == 4 and w.wynik == 1 and w.body[0] == (11, 10), f"jabłko: wąż dłuższy i punkt ({len(w.body)}, {w.wynik})")
+sprawdz(w.apple not in w.body, "nowe jabłko poza wężem")
+w.apple = (0, 0)
+stuknij(w, "lewo")
+kroki_weza(w)
+sprawdz(w.kierunek == "prawo" and w.body[0] == (12, 10), f"zawrót o 180° odrzucony ({w.kierunek}, {w.body[0]})")
+stuknij(w, "gora")
+stuknij(w, "lewo")
+kroki_weza(w)
+sprawdz(w.kierunek == "gora" and w.body[0] == (12, 9), f"dwa skręty: pierwszy w pierwszym kroku ({w.body[0]})")
+kroki_weza(w)
+sprawdz(w.kierunek == "lewo" and w.body[0] == (11, 9), f"…drugi w następnym ({w.body[0]})")
+w.wcisnij("dol", True)  # zawrót względem kierunku po kolejce (lewo) – nie, dół to skręt; trzymanie nic nie dodaje
+kroki_weza(w, 2)
+w.wcisnij("dol", False)
+sprawdz(w.kierunek == "dol" and w.body[0] == (11, 11), f"trzymany kierunek = jeden skręt, bez dokładania ({w.body[0]})")
+
+w = G.utworz_gre("waz", seed=3)
+do_gry(w)
+w.apple = (0, 0)
+kroki_weza(w, 9)
+sprawdz(w.body[0] == (19, 10) and w._smierc == 0, "normalny: wąż przy ścianie")
+kroki_weza(w)
+sprawdz(w._smierc and w.przejscie, "normalny: ściana zabija (miganie, tick przejścia)")
+tick(w, 4)
+sprawdz(w.faza == "koniec", f"po 4 klatkach migania – wynik ({w.faza})")
+
+w = G.utworz_gre("waz", {"poziom": "latwy"}, seed=3)
+do_gry(w)
+w.apple = (0, 5)
+sprawdz(w.okres() == 4, "łatwy: krok co 4 ticki")
+kroki_weza(w, 10)
+sprawdz(w.body[0] == (0, 10) and w.faza == "gra", f"łatwy: ściana przenosi na drugą stronę ({w.body[0]})")
+
+w = G.utworz_gre("waz", seed=3)
+do_gry(w)
+w.body = [(x, 10) for x in range(12, 1, -1)]
+sprawdz(w.okres() == 2, "normalny: od długości 10 krok co 2 ticki")
+w.body = [(5, 5), (6, 5), (6, 6), (5, 6)]  # głowa idzie w lewo, pod nią koniec ogona
+w.kierunek = "lewo"
+w.apple = (0, 0)
+stuknij(w, "dol")
+kroki_weza(w)
+sprawdz(w._smierc == 0 and w.body[0] == (5, 6), f"wejście na pole ogona, który ucieka, jest dozwolone ({w.body[0]})")
+w = G.utworz_gre("waz", seed=3)
+do_gry(w)
+w.body = [(5, 5), (5, 4), (6, 4), (6, 5), (6, 6), (5, 6), (4, 6)]
+w.kierunek = "dol"
+w.apple = (0, 0)
+kroki_weza(w)
+sprawdz(w._smierc > 0, "własne ciało zabija")
+
+ok = True
+for n in range(300):
+    w = G.utworz_gre("waz", seed=n)
+    w.body = [(x, y) for y in range(20) for x in range(20)][: 380 + n % 19]
+    w._jablko()
+    ok = ok and w.apple is not None and w.apple not in w.body
+sprawdz(ok, "jabłko nigdy na ciele (także prawie pełna plansza)")
+
+# wąż na całej planszy = wygrana: ostatnie wolne pole to jabłko przed głową
+waz = [(x, y) for y in range(20) for x in (range(20) if y % 2 == 0 else range(19, -1, -1))]
+w = G.utworz_gre("waz", seed=1)
+do_gry(w)
+w.body = list(reversed(waz[:-1]))  # głowa na (1, 19), idzie w lewo, wolne zostaje tylko (0, 19)
+w.kierunek = "lewo"
+w.apple = (0, 19)
+w.wynik = 396
+kroki_weza(w)
+sprawdz(w.faza == "koniec" and w.wynik == 397 and len(w.body) == 400, f"wąż na całej planszy = wygrana ({w.faza}, {w.wynik})")
+
+# długi wąż (100) ginie na ścianie: każdy tick migania ma przejscie
+w = G.utworz_gre("waz", seed=4)
+do_gry(w)
+w.body = list(reversed(waz[:100]))  # wiersze 0–4 wężykiem, głowa na (19, 4) w prawo
+w.kierunek = "prawo"
+w.apple = (0, 19)
+w._licznik = 0
+poprzednia = tick(w)
+migniecia = []
+for _ in range(20):
+    klatka = tick(w)
+    if w._smierc or w.faza == "koniec":
+        migniecia.append((G.zmiany(poprzednia, klatka), w.przejscie))
+    poprzednia = klatka
+    if w.faza == "koniec":
+        break
+sprawdz(len(w.body) == 100 and len(migniecia) == 5 and all(p for _, p in migniecia) and max(z for z, _ in migniecia) > 79,
+        f"śmierć węża o długości 100: 4 klatki migania + wynik, wszystkie z przejscie (max {max(z for z, _ in migniecia)} zmian)")
+
+for poziom in ("normalny", "latwy"):
+    najwiecej, przejscia, partie = budzet("waz", poziom)
+    sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
+            f"Wąż {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, {przejscia} przejść, {partie} partii")
+
 print()
 if BLEDY:
     print(f"BŁĘDY: {len(BLEDY)}")
