@@ -577,13 +577,13 @@ sprawdz(o.zycia == 3 and len(o.kosmici) == 12 and len(o.oslony) == 24 and o.etap
         "Obrona: 3 życia, 12 kosmitów (siatka 4 × 3), 3 osłony 4×2")
 cel = (4, 0)  # kosmita w górnym rzędzie
 x, y = o.pozycja(cel)
-o.pocisk = (x + 1, y + 2)  # pod środkiem dolnego wiersza kształtu „#.#” jest dziura → trafia wyżej
+o.pociski = [(x + 1, y + 2)]  # pod środkiem dolnego wiersza kształtu „#.#” jest dziura → trafia wyżej
 o._licznik = -100  # formacja stoi
 tick(o, 2)
-sprawdz(cel not in o.kosmici and o.wynik == 1 and o.pocisk is None, f"trafiony kosmita znika i daje punkt ({o.wynik})")
-o.pocisk = (3, 17)
+sprawdz(cel not in o.kosmici and o.wynik == 1 and not o.pociski, f"trafiony kosmita znika i daje punkt ({o.wynik})")
+o.pociski = [(3, 17)]
 tick(o)
-sprawdz((3, 16) not in o.oslony and (3, 15) in o.oslony and o.pocisk is None, "osłona kruszy się od dołu po pikselu")
+sprawdz((3, 16) not in o.oslony and (3, 15) in o.oslony and not o.pociski, "osłona kruszy się od dołu po pikselu")
 o.pociski_kosmitow = [(9, 14)]
 o.t = 0
 tick(o, 2)
@@ -621,7 +621,7 @@ do_gry(o)
 o.kosmici = [(0, 2)]
 o._licznik = -100
 x, y = o.pozycja((0, 2))
-o.pocisk = (x, y + 5)  # trafi w trzecim ticku (2 px na tick), czyli w mierzonej pętli
+o.pociski = [(x, y + 5)]  # trafi w trzecim ticku (2 px na tick), czyli w mierzonej pętli
 poprzednia = tick(o)
 przejscia = []
 for _ in range(10):
@@ -642,17 +642,175 @@ sprawdz(o.okres() >= 2, "okres najmniej 2 (i nie mniej niż liczba rzędów)")
 o = G.utworz_gre("obrona", {"poziom": "latwy"}, seed=5)
 do_gry(o)
 sprawdz(o.zycia == 5 and o.okres() == 12, f"łatwy: 5 żyć, formacja co 12 ticków ({o.okres()})")
-o.pocisk, o.kosmici = (5, 18), [(0, 0)]  # pocisk 2 px na tick nie przeskakuje osłony
+o.pociski, o.kosmici = [(5, 18)], [(0, 0)]  # pocisk 2 px na tick nie przeskakuje osłony
 o.oslony = {(5, 16)}
 tick(o)
-sprawdz(o.oslony == set() and o.pocisk is None, "pocisk 2 px na tick zatrzymuje się na pierwszej osłonie")
+sprawdz(o.oslony == set() and not o.pociski, "pocisk 2 px na tick zatrzymuje się na pierwszej osłonie")
 ksztalty = {"".join(k) for k in G.KSZTALTY_KOSMITOW}
 sprawdz(len(ksztalty) == 3 and all(len(r) == 3 for k in G.KSZTALTY_KOSMITOW for r in k), "trzy własne kształty 3×2")
+
+
+
+# --- Kosmiczne strzelanie (dk.8): nazwa, bomby, ulepszenia, górny wiersz
+def obrona(poziom: str = "normalny", seed: int = 5):
+    """Kosmiczne strzelanie w grze, formacja stoi, kosmici nie strzelają."""
+    o = G.utworz_gre("obrona", {"poziom": poziom}, seed=seed)
+    do_gry(o)
+    o._licznik = -100
+    o._strzal = -10_000
+    return o
+
+
+O = G.Obrona
+sprawdz(O.id == "obrona" and O.name == "Kosmiczne strzelanie" and O.przyciski == ("lewo", "prawo", "a", "b", "start"),
+        "Kosmiczne strzelanie: id obrona (rekordy), nowa nazwa, B w przyciskach")
+o = obrona()
+s = o.stan()
+sprawdz(s["bomby"] == 3 and s["ulepszenie"] is None and s["ulepszenie_s"] is None, f"stan(): bomby, ulepszenie ({s['bomby']})")
+frame = tick(o)
+wiersz0 = frame[:20]
+sprawdz([x for x in range(20) if wiersz0[x] == 60] == [0, 2, 4] and [x for x in range(20) if wiersz0[x] == 15] == [15, 17, 19]
+        and 100 not in wiersz0, f"wiersz 0: życia z lewej, bomby z prawej, bez kropek fali ({wiersz0})")
+
+# bomba: B, lot przez osłony, wybuch 3×3
+o = obrona()
+cel = (8, 2)  # dolny rząd, kolumna środka nad osłoną 8–11
+x0, y0 = o.pozycja(cel)
+o.cx = x0  # bomba startuje w cx + 1 = środek kosmity
+oslony0, n0 = set(o.oslony), len(o.kosmici)
+stuknij(o, "b")
+tick(o)
+sprawdz(o.bomba == (x0 + 1, 18) and o.bomby == 2, f"B wypuszcza bombę nad działem, bomby − 1 ({o.bomba}, {o.bomby})")
+stuknij(o, "b")
+tick(o)
+sprawdz(o.bomby == 2, "druga bomba nie leci, gdy pierwsza jest w locie")
+klatki = [tick(o)]
+for _ in range(15):
+    if o.wybuch is not None:
+        break
+    klatki.append(tick(o))
+sprawdz(o.wybuch is not None and cel not in o.kosmici and len(o.kosmici) == n0 - 1 and o.oslony == oslony0
+        and o.wynik == 1, f"wybuch przy kosmicie: ginie, osłony całe (bomba przeleciała), punkt ({len(o.kosmici)}, {o.wynik})")
+sprawdz(max(G.zmiany(a, b) for a, b in zip(klatki, klatki[1:])) <= G.LIMIT_ZMIAN and not o.przejscie,
+        "tick wybuchu bomby ≤ 79 zmian, bez przejscie")
+tick(o, 3)
+sprawdz(o.wybuch is None and o.bomba is None, "błysk bomby gaśnie")
+o = obrona()
+o.kosmici = [(8, 1), (8, 2), (0, 0)]
+o.pociski_kosmitow = [(11, 6), (3, 3)]
+o._wybuch(11, 6)
+sprawdz(o.kosmici == [(0, 0)] and o.pociski_kosmitow == [(3, 3)] and o.wynik == 2,
+        f"wybuch 3×3 zabija dwóch kosmitów i zdejmuje pocisk w kwadracie ({o.kosmici}, {o.pociski_kosmitow})")
+o.bomby = 0
+stuknij(o, "b")
+tick(o)
+sprawdz(o.bomba is None, "bez bomb B nic nie robi")
+
+# kropla ulepszenia
+o = obrona()
+o.SZANSA_ULEPSZENIA = 1.0
+k = (4, 2)
+x0, y0 = o.pozycja(k)
+o._zabij(k)
+sprawdz(o.kropla is not None and o.kropla[:2] == (x0 + 1, y0 + 1) and o.kropla[2] in G.ULEPSZENIA,
+        f"zestrzelony kosmita: kropla spada z jego miejsca ({o.kropla})")
+o._zabij((8, 2))
+sprawdz(o.kropla[:2] == (x0 + 1, y0 + 1), "najwyżej jedna kropla naraz")
+o.kropla = (10, 16, "podwojny")
+o.cx = 9
+for _ in range(12):
+    tick(o)
+    if o.kropla is None:
+        break
+sprawdz(o.kropla is None and o.ulepszenie == "podwojny" and o.stan()["ulepszenie_s"] == 15,
+        f"kropla złapana działem włącza ulepszenie na 15 s ({o.ulepszenie}, {o.stan()['ulepszenie_s']})")
+frame = tick(o)
+sprawdz(frame[19 * 20 + o.cx] == 90, "działo w kolorze ulepszenia")
+o._ulepszenie_ticki = 2
+tick(o, 2)
+sprawdz(o.ulepszenie is None and o.stan()["ulepszenie_s"] is None, "czas mija → ulepszenie znika")
+o.kropla = (2, 16, "laser")
+o.cx = 12
+tick(o, 12)
+sprawdz(o.kropla is None and o.ulepszenie is None, "minięta kropla znika")
+o.ulepszenie, o._ulepszenie_ticki, o.kropla = "szybki", 100, (5, 5, "laser")
+zycia = o.zycia
+o._trafione_dzialo()
+sprawdz(o.zycia == zycia - 1 and o.ulepszenie is None and o.kropla is None, "utrata życia kasuje ulepszenie i kroplę")
+
+# podwójny, szybki, laser, tarcza (bez osłon – pociski nie gasną w nich po drodze)
+o = obrona()
+o.oslony = set()
+o.cx = 0  # kolumny 0 i 2: pociski lecą obok formacji
+o.ulepszenie, o._ulepszenie_ticki = "podwojny", 1000
+stuknij(o, "a")
+tick(o)
+sprawdz(sorted(x for x, _ in o.pociski) == [0, 2], f"podwójny: 2 pociski z brzegów działa ({o.pociski})")
+stuknij(o, "a")
+tick(o)
+sprawdz(len(o.pociski) == 2, "podwójny: następne dwa dopiero, gdy żaden nie leci")
+o = obrona()
+o.oslony = set()
+o.ulepszenie, o._ulepszenie_ticki = "szybki", 1000
+for _ in range(4):
+    stuknij(o, "a")
+    tick(o)
+sprawdz(len(o.pociski) == 3, f"szybki: najwyżej 3 pociski w locie ({len(o.pociski)})")
+o = obrona()
+o.oslony = set()
+for _ in range(2):
+    stuknij(o, "a")
+    tick(o)
+sprawdz(len(o.pociski) == 1, "bez ulepszenia jeden pocisk")
+o = obrona()
+o.ulepszenie, o._ulepszenie_ticki = "laser", 1000
+o.cx = o.fx  # kolumna cx + 1 przechodzi przez trzech kosmitów lewej kolumny formacji
+przed = tick(o)
+stuknij(o, "a")
+po = tick(o)
+sprawdz(not {(0, 0), (0, 1), (0, 2)} & set(o.kosmici) and len(o.kosmici) == 9 and o.wynik == 3,
+        f"laser trafia wszystkich w kolumnie ({len(o.kosmici)}, {o.wynik})")
+sprawdz(G.zmiany(przed, po) <= G.LIMIT_ZMIAN and not o.przejscie and po[10 * 20 + o.fx + 1] == G.WHITE,
+        f"tick wystrzału lasera ≤ 79 zmian, bez przejscie ({G.zmiany(przed, po)})")
+stuknij(o, "a")
+tick(o)
+sprawdz(o.laser is not None and o._laser_przerwa > 0, "następny promień dopiero po przerwie")
+tick(o, 2)
+sprawdz(o.laser is None, "promień świeci 2 ticki")
+o = obrona()
+o.ulepszenie, o._ulepszenie_ticki = "tarcza", 1000
+zycia = o.zycia
+o.pociski_kosmitow = [(o.cx + 1, 18)]
+o.t = 0
+tick(o, 2)
+sprawdz(o.zycia == zycia and o.ulepszenie is None, "tarcza: trafienie bez utraty życia, tarcza znika")
+o.pociski_kosmitow = [(o.cx + 1, 18)]
+o.t = 0
+tick(o, 2)
+sprawdz(o.zycia == zycia - 1, "…drugie trafienie zabiera życie")
+
+# ostatni kosmita od bomby i od lasera: fala kończy się w krok(), bez wyjątku
+for jak in ("bomba", "laser"):
+    o = obrona()
+    o.kosmici = [(8, 2)]
+    x0, _ = o.pozycja((8, 2))
+    o.cx = x0
+    if jak == "laser":
+        o.ulepszenie, o._ulepszenie_ticki = "laser", 1000
+    stuknij(o, "b" if jak == "bomba" else "a")
+    try:
+        tick(o, 50)
+        ok = True
+    except Exception as err:  # noqa: BLE001
+        ok = False
+        print("   ", repr(err))
+    sprawdz(ok and o.etap == 2 and len(o.kosmici) == 9, f"ostatni kosmita od: {jak} → bez wyjątku, fala 2 ({o.etap})")
 
 for poziom in ("normalny", "latwy"):
     najwiecej, przejscia, partie = budzet("obrona", poziom)
     sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
-            f"Obrona {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, {przejscia} przejść, {partie} partii")
+            f"Kosmiczne strzelanie {poziom}: 3000 ticków losowo (z B) – max {najwiecej} zmian poza przejściem, "
+            f"{przejscia} przejść, {partie} partii")
 
 
 # =================================================================== Pamięć kolorów

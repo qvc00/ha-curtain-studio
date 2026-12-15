@@ -18,6 +18,7 @@ Czysty moduł (bez Home Assistanta): ładują go testy i narzędzie podglądu GI
 from __future__ import annotations
 
 import logging
+import math
 from collections import deque
 from collections.abc import Callable
 from typing import Any
@@ -495,7 +496,7 @@ class Cegly(Gra):
         put(frame, self.bx, self.by, self.PILKA)
 
 
-# =================================================================== Obrona
+# =================================================================== Kosmiczne strzelanie (id obrona)
 # Własne kształty kosmitów (3×2, bez animacji „nóżek”), rodzaj na rząd formacji, i własne kolory.
 KSZTALTY_KOSMITOW = (("###", "#.#"), (".#.", "###"), ("#.#", ".#."))
 KOLORY_KOSMITOW = (165, 90, 30)  # różowy, turkusowy, żółty
@@ -506,29 +507,50 @@ FALE = (
     ((0, 4, 10, 14), (0, 4, 10, 14), (0, 4, 10, 14)),  # dwa bloki z przerwą
 )
 OSLONY_X = (2, 8, 14)  # trzy płaskie osłony 4×2 w wierszach 15–16
-KONIEC_KOSMITOW = 14  # kosmita dotyka tego wiersza = koniec gry
+KONIEC_KOSMITOW = 14  # kosmita formacji dotyka tego wiersza = koniec gry
+# Ulepszenia broni: kolor kropli i działa, czas działania w sekundach.
+ULEPSZENIA: dict[str, tuple[int, float]] = {
+    "podwojny": (90, 15.0),  # turkus: dwa pociski naraz (x = cx i cx + 2)
+    "szybki": (30, 15.0),  # żółty: do 3 pocisków w locie
+    "laser": (150, 6.0),  # magenta: A = promień przez całą kolumnę nad działem
+    "tarcza": (120, 15.0),  # niebieski: jedno trafienie działa bez utraty życia
+}
+BOMBY_START, BOMBY_MAX = 3, 5
 
 
 @zarejestruj
 class Obrona(Gra):
-    """Działo na dole, formacja własnych kosmitów schodzi i strzela, osłony kruszą się po pikselu. Formacja
-    przesuwa się rząd po rzędzie (jeden rząd na tick), na krawędzi schodzi o wiersz i zawraca."""
+    """Kosmiczne strzelanie (id `obrona` – pod nim są rekordy sprzed zmiany nazwy, 2.3.0+dk.8). Działo na dole,
+    formacja własnych kosmitów schodzi i strzela, osłony kruszą się po pikselu. Formacja przesuwa się rząd po rzędzie
+    (jeden rząd na tick), na krawędzi schodzi o wiersz i zawraca. B rzuca bombę (wybuch 3×3), ze zestrzelonego
+    kosmity czasem spada migające ulepszenie, które łapie się działem.
+
+    Formacja bywa pusta także w trakcie fali (ostatni kosmita od bomby albo lasera): ruch i strzały formacji tylko przy
+    `self.kosmici`, a koniec fali sprawdza jedno `_koniec_fali()` na końcu `krok()`."""
 
     id = "obrona"
-    name = "Obrona"
-    icon = "mdi:shield-half-full"
-    description = "Broń się przed falami kosmitów. Kierunki przesuwają działo, A strzela; osłony kruszą się."
-    przyciski = ("lewo", "prawo", "a", "start")
-    DZIALO, POCISK, POCISK_KOSMITY, OSLONA, ETAP = ZIELONY, WHITE, CZERWONY, 15, 100
+    name = "Kosmiczne strzelanie"
+    icon = "mdi:rocket"
+    description = ("Strzelaj do fal kosmitów. Kierunki przesuwają działo, A strzela, B rzuca bombę; łap migające "
+                   "ulepszenia.")
+    przyciski = ("lewo", "prawo", "a", "b", "start")
+    DZIALO, POCISK, POCISK_KOSMITY, OSLONA, BOMBA = ZIELONY, WHITE, CZERWONY, 15, 15
     PREDKOSC_POCISKU = 2  # piksele na tick
-    GORA_FORMACJI = 1  # wiersz górnego rzędu pierwszej fali (wiersz 0 = życia i fala)
+    GORA_FORMACJI = 1  # wiersz górnego rzędu pierwszej fali (wiersz 0 = życia i bomby)
     # Ticki między krokami formacji: normalny, łatwy. Plan miał 6 i 9 przy pocisku 1 px – formacja (5 px ruchu w bok)
     # schodziła do wiersza 14 w ok. 13 s i autopilot nie zestrzeliwał fali ani razu na 20 prób (kurtyna-gry, faza 4).
     OKRES_FORMACJI = (8, 12)
+    SZANSA_ULEPSZENIA = 0.10  # na zestrzelonego kosmitę, gdy żadna kropla nie spada
+    LASER_TICKI = 2  # tyle świeci promień
+    LASER_PRZERWA = 4  # następny promień najwcześniej po tylu tickach
+    WYBUCH_TICKI = 2  # tyle świeci błysk bomby
 
     def nowa_gra(self) -> None:
         self.zycia = 5 if self.latwy else 3
         self.cx = (WIDTH - 3) // 2
+        self.bomby = BOMBY_START
+        self.ulepszenie: str | None = None
+        self._ulepszenie_ticki = 0
         self._fala()
 
     def _fala(self) -> None:
@@ -545,18 +567,31 @@ class Obrona(Gra):
         self._krok_dol = False
         self._licznik = 0
         self._strzal = 0
-        self.pocisk: Pole | None = None
+        self.pociski: list[Pole] = []
         self.pociski_kosmitow: list[Pole] = []
         self.oslony: set[Pole] = {(x0 + i, y) for x0 in OSLONY_X for i in range(4) for y in (15, 16)}
+        # Rzeczy w locie nie przechodzą do następnej fali (nowa fala rysuje się naraz, z przejściem).
+        self.bomba: Pole | None = None
+        self.wybuch: tuple[int, int, int] | None = None  # (x, y, ticki błysku)
+        self.kropla: tuple[int, int, str] | None = None  # (x, y, rodzaj ulepszenia)
+        self._kropla_licznik = 0
+        self.laser: tuple[int, int] | None = None  # (kolumna, ticki świecenia)
+        self._laser_przerwa = 0
 
     # ----------------------------------------------------------- położenie
     def pozycja(self, kosmita: tuple[int, int]) -> Pole:
         x, w = kosmita
         return self.fx + self.rx[w] + x, self.fy + self.ry[w] + 3 * w
 
+    def ksztalt(self, kosmita: tuple[int, int]) -> tuple[str, ...]:
+        return KSZTALTY_KOSMITOW[kosmita[1]]
+
+    def kolor(self, kosmita: tuple[int, int]) -> int:
+        return KOLORY_KOSMITOW[kosmita[1]]
+
     def piksele(self, kosmita: tuple[int, int]):
         x0, y0 = self.pozycja(kosmita)
-        for dy, wiersz in enumerate(KSZTALTY_KOSMITOW[kosmita[1]]):
+        for dy, wiersz in enumerate(self.ksztalt(kosmita)):
             for dx, z in enumerate(wiersz):
                 if z == "#":
                     yield x0 + dx, y0 + dy
@@ -572,25 +607,58 @@ class Obrona(Gra):
         rzedy = len({w for _, w in self.kosmici})
         return max(2, rzedy, baza - self._zabici // 3)
 
+    def limit_pociskow(self) -> int:
+        return {"podwojny": 2, "szybki": 3}.get(self.ulepszenie or "", 1)
+
+    def _zostali(self) -> bool:
+        """Fala trwa (ktoś jeszcze jest do zestrzelenia)."""
+        return bool(self.kosmici)
+
     # ------------------------------------------------------------------ tick
     def krok(self, zbocza: list[str]) -> None:
         if "lewo" in zbocza or "lewo" in self.trzymane:
             self.cx = max(0, self.cx - 1)
         if "prawo" in zbocza or "prawo" in self.trzymane:
             self.cx = min(WIDTH - 3, self.cx + 1)
-        self._ruch_formacji()
+        self._czas()
+        if self.kosmici:
+            self._ruch_formacji()
         if self.faza != "gra":
             return
-        if "a" in zbocza and self.pocisk is None:
-            self.pocisk = (self.cx + 1, HEIGHT - 1)
+        self._ruch_bomby()
+        if "a" in zbocza:
+            self._strzal_gracza()
+        if "b" in zbocza and self.bomby > 0 and self.bomba is None:
+            self.bomba = (self.cx + 1, HEIGHT - 2)
+            self.bomby -= 1
         for _ in range(self.PREDKOSC_POCISKU):  # po pikselu, żeby pocisk nie przeskoczył kosmity ani osłony
-            if self.pocisk is None:
-                break
-            self.pocisk = (self.pocisk[0], self.pocisk[1] - 1)
-            self._ruch_pocisku()
-            if self.przejscie:
-                return
+            self._ruch_pociskow()
+        self._ruch_kropli()
         self._strzaly_kosmitow()
+        if self.faza == "gra":
+            self._koniec_fali()
+
+    def _koniec_fali(self) -> None:
+        """Jedyne miejsce końca fali: po wszystkich trafieniach ticku (pocisk, bomba, laser)."""
+        if not self._zostali():
+            self.etap += 1
+            self.przejscie = True  # nowa fala rysuje się naraz
+            self._fala()
+
+    def _czas(self) -> None:
+        """Odliczanie: ulepszenie, błysk lasera i bomby, przerwa lasera."""
+        if self.ulepszenie is not None:
+            self._ulepszenie_ticki -= 1
+            if self._ulepszenie_ticki <= 0:
+                self.ulepszenie = None
+        if self.laser is not None:
+            x, n = self.laser
+            self.laser = (x, n - 1) if n > 1 else None
+        if self._laser_przerwa:
+            self._laser_przerwa -= 1
+        if self.wybuch is not None:
+            x, y, n = self.wybuch
+            self.wybuch = (x, y, n - 1) if n > 1 else None
 
     def _ruch_formacji(self) -> None:
         self._licznik += 1
@@ -622,27 +690,106 @@ class Obrona(Gra):
         if any(y >= KONIEC_KOSMITOW for k in self.kosmici for _, y in self.piksele(k)):
             self.przegrana()
 
-    def _ruch_pocisku(self) -> None:
-        if self.pocisk is None:
+    # -------------------------------------------------------------- strzały
+    def _strzal_gracza(self) -> None:
+        if self.ulepszenie == "laser":
+            if self.laser is None and not self._laser_przerwa:
+                self._strzal_lasera()
             return
-        x, y = self.pocisk
+        if self.ulepszenie == "podwojny":
+            if not self.pociski:
+                self.pociski = [(self.cx, HEIGHT - 1), (self.cx + 2, HEIGHT - 1)]
+        elif len(self.pociski) < self.limit_pociskow():
+            self.pociski.append((self.cx + 1, HEIGHT - 1))
+
+    def _ruch_pociskow(self) -> None:
+        nowe = []
+        for x, y in self.pociski:
+            y -= 1
+            if not self._trafia_pocisk(x, y):
+                nowe.append((x, y))
+        self.pociski = nowe
+
+    def _trafia_pocisk(self, x: int, y: int) -> bool:
+        """Pocisk gracza w (x, y): True = zniknął (koniec planszy, osłona, trafienie)."""
         if y < 1:
-            self.pocisk = None
-            return
+            return True
         if (x, y) in self.oslony:
             self.oslony.discard((x, y))  # osłona kruszy się od dołu
-            self.pocisk = None
-            return
+            return True
         k = self.kosmita_na(x, y)
         if k is not None:
-            self.kosmici.remove(k)
-            self._zabici += 1
-            self.wynik += self.etap
-            self.pocisk = None
-            if not self.kosmici:
-                self.etap += 1
-                self.przejscie = True  # nowa fala rysuje się naraz
-                self._fala()
+            self._traf(k)
+            return True
+        return False
+
+    def _traf(self, k: tuple[int, int], sila: int = 1) -> None:
+        """Trafienie kosmity formacji (pocisk, laser: 1; bomba zabija od razu)."""
+        self._zabij(k)
+
+    def _zabij(self, k: tuple[int, int]) -> None:
+        x0, y0 = self.pozycja(k)
+        self.kosmici.remove(k)
+        self._zabici += 1
+        self.wynik += self.etap
+        self._kropla_z(x0 + 1, y0 + 1)
+
+    def _kropla_z(self, x: int, y: int, na_pewno: bool = False) -> None:
+        """Czasem spada ulepszenie (najwyżej jedna kropla naraz, nie przy końcu fali)."""
+        if self.kropla is not None or not self._zostali():
+            return
+        if na_pewno or self.rng.random() < self.SZANSA_ULEPSZENIA:
+            self.kropla = (x, y, self.rng.choice(list(ULEPSZENIA)))
+            self._kropla_licznik = 0
+
+    def _strzal_lasera(self) -> None:
+        """Promień przez całą kolumnę nad działem: każdy kosmita z pikselem w kolumnie dostaje jedno trafienie."""
+        x = self.cx + 1
+        self.laser = (x, self.LASER_TICKI)
+        self._laser_przerwa = self.LASER_PRZERWA
+        for k in [k for k in self.kosmici if any(px == x for px, _ in self.piksele(k))]:
+            if k in self.kosmici:
+                self._traf(k)
+
+    def _ruch_bomby(self) -> None:
+        if self.bomba is None:
+            return
+        x, y = self.bomba
+        y -= 1
+        self.bomba = (x, y)
+        if y <= 1 or self._bomba_trafia(x, y):
+            self._wybuch(x, y)
+
+    def _bomba_trafia(self, x: int, y: int) -> bool:
+        return self.kosmita_na(x, y) is not None
+
+    def _wybuch(self, x: int, y: int) -> None:
+        """Kwadrat 3×3: giną kosmici z pikselem w środku, znikają pociski kosmitów; osłony zostają."""
+        self.bomba = None
+        self.wybuch = (x, y, self.WYBUCH_TICKI)
+        kwadrat = {(x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+        for k in [k for k in self.kosmici if kwadrat & set(self.piksele(k))]:
+            if k in self.kosmici:
+                self._zabij(k)
+        self.pociski_kosmitow = [p for p in self.pociski_kosmitow if p not in kwadrat]
+
+    # ------------------------------------------------------------ ulepszenia
+    def _ruch_kropli(self) -> None:
+        if self.kropla is None:
+            return
+        x, y, rodzaj = self.kropla
+        self._kropla_licznik += 1
+        if self._kropla_licznik >= 2:  # 1 px co 2 ticki
+            self._kropla_licznik = 0
+            y += 1
+            if y > HEIGHT - 1:
+                self.kropla = None  # minięta
+                return
+            self.kropla = (x, y, rodzaj)
+        if y == HEIGHT - 1 and self.cx <= x < self.cx + 3:
+            self.kropla = None
+            self.ulepszenie = rodzaj
+            self._ulepszenie_ticki = self._ticki(ULEPSZENIA[rodzaj][1])
 
     def _strzaly_kosmitow(self) -> None:
         self._strzal += 1
@@ -660,35 +807,68 @@ class Obrona(Gra):
                 self.oslony.discard((x, y))  # i od góry
                 continue
             if y == HEIGHT - 1 and self.cx <= x < self.cx + 3:
+                if self._tarcza():
+                    continue
                 self._trafione_dzialo()
                 return
             if y < HEIGHT:
                 nowe.append((x, y))
         self.pociski_kosmitow = nowe
 
+    def _tarcza(self) -> bool:
+        """Trafienie działa z tarczą: tarcza znika, życie zostaje."""
+        if self.ulepszenie != "tarcza":
+            return False
+        self.ulepszenie = None
+        return True
+
     def _trafione_dzialo(self) -> None:
         self.zycia -= 1
         self.pociski_kosmitow = []
-        self.pocisk = None
+        self.pociski = []
+        self.ulepszenie = None
+        self.kropla = None
         if self.zycia <= 0:
             self.przegrana()
 
+    # --------------------------------------------------------------- rysunek
     def rysuj(self, frame: Frame) -> None:
         for i in range(self.zycia):
             put(frame, i * 2, 0, self.DZIALO)
-        for i in range(min(self.etap, 5)):
-            put(frame, WIDTH - 1 - i * 2, 0, self.ETAP)
+        for i in range(min(self.bomby, BOMBY_MAX)):
+            put(frame, WIDTH - 1 - i * 2, 0, self.BOMBA)
         for x, y in self.oslony:
             put(frame, x, y, self.OSLONA)
         for k in self.kosmici:
             for x, y in self.piksele(k):
-                put(frame, x, y, KOLORY_KOSMITOW[k[1]])
+                put(frame, x, y, self.kolor(k))
         for x, y in self.pociski_kosmitow:
             put(frame, x, y, self.POCISK_KOSMITY)
-        if self.pocisk is not None:
-            put(frame, *self.pocisk, self.POCISK)
+        for x, y in self.pociski:
+            put(frame, x, y, self.POCISK)
+        if self.bomba is not None:
+            put(frame, *self.bomba, self.BOMBA)
+        if self.kropla is not None and (self.t // 2) % 2 == 0:  # miga co 2 ticki
+            x, y, rodzaj = self.kropla
+            put(frame, x, y, ULEPSZENIA[rodzaj][0])
+        if self.laser is not None:
+            for y in range(1, HEIGHT - 1):
+                put(frame, self.laser[0], y, WHITE)
+        if self.wybuch is not None:
+            x, y, _ = self.wybuch
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    if dy + y >= 1:
+                        put(frame, x + dx, y + dy, WHITE)
+        kolor = ULEPSZENIA[self.ulepszenie][0] if self.ulepszenie else self.DZIALO
         for x in range(self.cx, self.cx + 3):
-            put(frame, x, HEIGHT - 1, self.DZIALO)
+            put(frame, x, HEIGHT - 1, kolor)
+
+    def dodatki(self) -> dict[str, Any]:
+        sekundy = None
+        if self.ulepszenie is not None:
+            sekundy = max(1, math.ceil(self._ulepszenie_ticki * self.interval - 1e-9))
+        return {"bomby": self.bomby, "ulepszenie": self.ulepszenie, "ulepszenie_s": sekundy}
 
 
 # =================================================================== Pamięć kolorów
