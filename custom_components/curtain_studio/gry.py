@@ -1,0 +1,239 @@
+"""Gry na kurtynie (qvc00 fork, 2.3.0+dk.6): grywalne gry 20×20 sterowane padem, panelem „Gry” albo klawiaturą.
+
+Gra to efekt z wejściem od gracza: silnik (`player.py`) odpytuje ją co tick (`next()`), a naciśnięcia przekazuje
+przez `wcisnij()`. Gry mają osobny rejestr `GRY` (nie `EFFECTS`), więc nie trafiają na listę efektów światła, do
+harmonogramu ani do playlist – bez gracza nie mają sensu.
+
+Zasady wspólne:
+- tick = `interval` (100 albo 150 ms, nigdy mniej niż 0,1 s: klatka bez zmian przy 0 s to pętla bez `await`);
+- w fazie „gra” zmienia się najwyżej LIMIT_ZMIAN pikseli na tick (jedna wiadomość Bluetooth), poza tickami
+  oznaczonymi `przejscie` (nowy etap, nowa fala, miganie przy śmierci);
+- mechanika gatunku jest wolna, ale kształty, plansze, fale i nazwy są własne (żadnej kopii konkretnej gry).
+
+Czysty moduł (bez Home Assistanta): ładują go testy i narzędzie podglądu GIF.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import deque
+from collections.abc import Callable
+from typing import Any
+
+from .animacje import LIMIT_ZMIAN  # ta sama reguła co własne animacje: ≤ 79 zmian = jedna wiadomość Bluetooth
+from .const import WHITE, WIDTH
+from .effects import Effect, Frame, Param, blank, put
+from .font import FONTS, text_mask
+
+_LOGGER = logging.getLogger(__name__)
+
+__all__ = ["GRY", "LIMIT_ZMIAN", "PRZYCISKI", "Gra", "lista_gier", "utworz_gre", "zarejestruj", "zmiany"]
+
+PRZYCISKI = ("gora", "dol", "lewo", "prawo", "a", "b", "start")
+KIERUNKI: dict[str, tuple[int, int]] = {"gora": (0, -1), "dol": (0, 1), "lewo": (-1, 0), "prawo": (1, 0)}
+KONIEC_S = 10.0  # tyle trwa ekran z wynikiem
+KONIEC_START_S = 1.0  # Start na ekranie wyniku działa dopiero po tylu sekundach (żeby nie przeskoczyć wyniku)
+MIGANIE = 5  # znak „gotowe” i gwiazdka rekordu zmieniają się co tyle ticków
+ZOLTY = 30
+
+ZNAK_START = ["#..", "##.", "###", "##.", "#.."]  # trójkąt „graj” na środku ekranu startowego
+GWIAZDKA = ["..#..", ".###.", "#####", ".###.", ".#.#."]
+
+
+def zmiany(a: Frame, b: Frame) -> int:
+    """Liczba pikseli, którymi różnią się dwie klatki."""
+    return sum(1 for x, y in zip(a, b) if x != y)
+
+
+def rysunek(frame: Frame, wiersze: list[str], x0: int, y0: int, kolor: int) -> None:
+    """Mały obrazek z wierszy: '#' = piksel w kolorze, '.' = przezroczysty."""
+    for dy, wiersz in enumerate(wiersze):
+        for dx, znak in enumerate(wiersz):
+            if znak == "#":
+                put(frame, x0 + dx, y0 + dy, kolor)
+
+
+def liczba(frame: Frame, wartosc: int, y0: int, kolor: int = WHITE) -> None:
+    """Liczba małą czcionką (5 wierszy), wyśrodkowana w poziomie."""
+    maska = text_mask(str(wartosc), FONTS["small"])
+    szer = len(maska[0]) if maska else 0
+    x0 = (WIDTH - szer) // 2
+    for dy, wiersz in enumerate(maska):
+        for dx, jest in enumerate(wiersz):
+            if jest:
+                put(frame, x0 + dx, y0 + dy, kolor)
+
+
+class Gra(Effect):
+    """Baza gry: fazy czeka → gra ⇄ pauza → koniec → czeka, wejście, wspólne ekrany i rekord.
+
+    Podklasy dają `nowa_gra()` (plansza od nowa, życia), `krok(zbocza)` (logika jednego ticku w fazie „gra”,
+    korzysta też z `self.trzymane`) i `rysuj(frame)` (plansza). `render()` jest wspólny – podklasy go nie
+    nadpisują. Koniec partii: `self.przegrana()`.
+    """
+
+    przyciski: tuple[str, ...] = ()
+    params = [
+        Param("poziom", "Poziom", "choice", "normalny", options=["latwy", "normalny"]),
+        Param("tempo", "Tempo (ms)", "choice", "100", options=["100", "150"]),
+    ]
+
+    def setup(self) -> None:
+        # Nigdy poniżej 0,1 s: ekran pauzy to klatka bez zmian, a ta przy 0 s nie oddaje pętli zdarzeń HA.
+        self.interval = max(0.1, int(self.p["tempo"]) / 1000)
+        self.latwy = self.p["poziom"] == "latwy"
+        self.trzymane: set[str] = set()
+        self._zbocza: deque[str] = deque(maxlen=8)
+        # Ustawia silnik: woła raz na koniec partii z wynikiem, zwraca True przy nowym rekordzie.
+        self.przy_koncu: Callable[[int], bool] | None = None
+        self.zakonczona = False  # ustawia silnik: gra kończy się w następnym ticku
+        self.przejscie = False
+        self.faza = "czeka"
+        self._tick_fazy = 0
+        self._nowa()
+
+    # ----------------------------------------------------------------- wejście
+    def wcisnij(self, przycisk: str, wcisniety: bool) -> None:
+        """Naciśnięcie (zbocze w kolejce + trzymany) albo puszczenie. Nieznany przycisk – nic."""
+        if przycisk not in PRZYCISKI:
+            return
+        if wcisniety:
+            if przycisk not in self.trzymane:
+                # Zbocze zostaje do następnego ticku także wtedy, gdy przycisk puszczono przed nim (krótkie stuknięcie).
+                self._zbocza.append(przycisk)
+                self.trzymane.add(przycisk)
+        else:
+            self.trzymane.discard(przycisk)
+
+    # -------------------------------------------------------------------- fazy
+    def _ticki(self, sekundy: float) -> int:
+        return max(1, round(sekundy / self.interval))
+
+    def _zmien_faze(self, faza: str) -> None:
+        self.faza = faza
+        self._tick_fazy = 0
+
+    def _nowa(self) -> None:
+        self.wynik = 0
+        self.zycia = 0
+        self.etap = 1
+        self.nowy_rekord = False
+        self.nowa_gra()
+
+    def przegrana(self) -> None:
+        """Koniec partii (śmierć, wygrana, koniec żyć): zgłoszenie wyniku raz, potem ekran wyniku."""
+        if self.faza != "gra":
+            return
+        self.nowy_rekord = False
+        if self.przy_koncu is not None:
+            try:
+                self.nowy_rekord = bool(self.przy_koncu(self.wynik))
+            except Exception:  # noqa: BLE001 - błąd zapisu rekordu nie może zatrzymać gry
+                _LOGGER.exception("Game %s: could not report the score", self.id)
+        self._zmien_faze("koniec")
+
+    def render(self) -> Frame:
+        self.przejscie = False
+        zbocza = list(self._zbocza)
+        self._zbocza.clear()
+        faza = self.faza
+        self._tick_fazy += 1
+        if faza == "czeka":
+            if "start" in zbocza or "a" in zbocza:
+                self._nowa()
+                self._zmien_faze("gra")
+        elif faza == "gra":
+            if "start" in zbocza:
+                self._zmien_faze("pauza")
+            else:
+                self.krok(zbocza)
+        elif faza == "pauza":
+            if "start" in zbocza:
+                self._zmien_faze("gra")
+        elif faza == "koniec":
+            if self._tick_fazy >= self._ticki(KONIEC_S) or (
+                "start" in zbocza and self._tick_fazy >= self._ticki(KONIEC_START_S)
+            ):
+                self._nowa()
+                self._zmien_faze("czeka")
+        if self.faza != faza:
+            self.przejscie = True  # zmiana ekranu (start, pauza, wynik) może zmienić dużo pikseli
+        frame = blank()
+        if self.faza == "koniec":
+            self.rysuj_koniec(frame)
+        else:
+            self.rysuj(frame)
+            if self.faza == "czeka":
+                self.rysuj_start(frame)
+            elif self.faza == "pauza":
+                self.rysuj_pauze(frame)
+        return frame
+
+    # ------------------------------------------------------- metody podklas
+    def nowa_gra(self) -> None:
+        """Plansza od nowa; `wynik`, `etap` i `nowy_rekord` zeruje baza, życia ustawia podklasa."""
+
+    def krok(self, zbocza: list[str]) -> None:
+        """Logika jednego ticku w fazie „gra” (zbocza = przyciski wciśnięte od poprzedniego ticku)."""
+
+    def rysuj(self, frame: Frame) -> None:
+        """Plansza gry."""
+
+    # -------------------------------------------------------- wspólne ekrany
+    def _miga(self) -> bool:
+        return (self._tick_fazy // MIGANIE) % 2 == 0
+
+    def rysuj_start(self, frame: Frame) -> None:
+        """Ekran startowy: plansza + migający trójkąt „graj” na środku."""
+        if self._miga():
+            rysunek(frame, ZNAK_START, 9, 8, WHITE)
+
+    def rysuj_pauze(self, frame: Frame) -> None:
+        """Pauza: plansza + dwa pionowe paski bieli."""
+        for y in range(7, 13):
+            for x in (7, 8, 11, 12):
+                put(frame, x, y, WHITE)
+
+    def rysuj_koniec(self, frame: Frame) -> None:
+        """Wynik cyframi na środku; przy nowym rekordzie nad nim migająca gwiazdka."""
+        if self.nowy_rekord:
+            if self._miga():
+                rysunek(frame, GWIAZDKA, 8, 3, ZOLTY)
+            liczba(frame, self.wynik, 11)
+        else:
+            liczba(frame, self.wynik, 8)
+
+    # ------------------------------------------------------------------ stan
+    def stan(self) -> dict[str, Any]:
+        return {
+            "gra": self.id,
+            "nazwa": self.name,
+            "poziom": self.p["poziom"],
+            "tempo": int(self.p["tempo"]),
+            "faza": self.faza,
+            "wynik": self.wynik,
+            "zycia": self.zycia,
+            "etap": self.etap,
+            "nowy_rekord": self.nowy_rekord,
+        }
+
+
+GRY: dict[str, type[Gra]] = {}
+
+
+def zarejestruj(cls: type[Gra]) -> type[Gra]:
+    GRY[cls.id] = cls
+    return cls
+
+
+def utworz_gre(gra_id: str, params: dict[str, Any] | None = None, seed: int | None = None) -> Gra:
+    try:
+        cls = GRY[gra_id]
+    except KeyError as err:
+        raise ValueError(f"unknown game {gra_id!r}; use one of {', '.join(GRY)}") from err
+    return cls(seed=seed, **(params or {}))
+
+
+def lista_gier() -> list[dict[str, Any]]:
+    return [{**cls.describe(), "przyciski": list(cls.przyciski)} for cls in GRY.values()]
+

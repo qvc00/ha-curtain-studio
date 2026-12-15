@@ -208,6 +208,10 @@ class Scheduler:
             rule, until = self.active_rule(now, engine.address)
             if status["active"] is None and rule is not None:
                 status["active"], status["until"] = rule["name"], until.isoformat() if until else None
+            if getattr(engine, "gra", None) is not None:
+                # A game is on (gry.py): a new rule must not cut it short. _applied stays as it was, so the first
+                # tick after the game applies the rule that is due by then.
+                continue
             if not self.config["enabled"]:
                 continue
             key = rule["id"] if rule else "__fallback__"

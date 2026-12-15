@@ -22,7 +22,7 @@ def sprawdz(warunek: bool, opis: str) -> None:
         BLEDY.append(opis)
 
 
-CZYSTE = ("const", "color", "protocol", "font", "render", "effects", "gallery", "icons")
+CZYSTE = ("const", "color", "protocol", "font", "render", "effects", "gallery", "icons", "animacje", "gry")
 for nazwa in CZYSTE:
     try:
         modul(nazwa)
