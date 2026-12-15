@@ -51,6 +51,7 @@ const hass = {
       return Promise.resolve(() => {});
     },
     sendMessage(msg) { console.log("sendMessage", JSON.stringify(msg)); },
+    ping() { return new Promise((r) => setTimeout(r, 23)); },
   },
 };
 await import("../custom_components/curtain_studio/frontend/gry.js");
