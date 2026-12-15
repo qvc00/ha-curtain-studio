@@ -179,7 +179,7 @@ con = Polaczenie()
 async def main() -> None:
     await W.ws_gra_lista(hass, con, {"id": 1})
     w = con.wyniki.get(1) or {}
-    sprawdz([g["id"] for g in w.get("gry", [])] == ["waz", "cegly", "obrona", "pamiec"]
+    sprawdz([g["id"] for g in w.get("gry", [])] == ["waz", "cegly", "obrona", "pamiec", "paletki"]
             and w["gracze"] == ["Gracz 1"] and w["rekordy"]["waz"]["normalny"][0]["wynik"] == 9 and w["stan"] is None,
             "lista: gry, gracze, rekordy, stan None bez gry")
     await W.ws_gra_start(hass, con, {"id": 2, "gra": "obrona", "poziom": "latwy", "tempo": 150, "gracz": "Gracz 1"})

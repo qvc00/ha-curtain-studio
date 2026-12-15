@@ -807,3 +807,198 @@ class Pamiec(Gra):
                         put(frame, 7 + dx, 7 + dy, kolor)
             else:
                 rysunek(frame, KONTURY[k], x, y, kolor)
+
+
+# =================================================================== Paletki
+# Odbijanie piłki paletkami przy bokach (nazwa własna). Piłka idzie najwyżej o 1 kolumnę na tick, więc przed paletką
+# zawsze stoi w kolumnie 1 albo 18 – odbicie wystarczy sprawdzić tam.
+DO_PUNKTOW = 5  # tyle punktów kończy set (z komputerem) albo mecz (we dwoje)
+# Nachylenie po odbiciu według piksela paletki (od górnego): brzeg stromo, środek płasko. ±2 = 45°, ±1 = co drugi krok
+# wiersz, 0 = poziomo.
+KAT_PALETKI: dict[int, tuple[int, ...]] = {4: (-2, -1, 1, 2), 5: (-2, -1, 0, 1, 2)}
+NIEBIESKI = 120
+
+
+@zarejestruj
+class Paletki(Gra):
+    """Dwie paletki przy bokach i piłka. Z komputerem: gracz lewą paletką, komputer prawą (wolniejszy od piłki przy
+    stromym odbiciu), set do 5 punktów, wygrany set = następny etap (piłka szybsza, komputer reaguje wcześniej),
+    przegrany = koniec; wynik to suma punktów gracza (rekordy). We dwoje: strona 1 = lewa, strona 2 = prawa (każdy
+    ze swojego urządzenia), mecz do 5, bez rekordów; paletka bez naciśnięć stoi."""
+
+    id = "paletki"
+    name = "Paletki"
+    icon = "mdi:table-tennis"
+    description = ("Odbijaj piłkę paletką. Z komputerem: wygrany set to następny etap. We dwoje: każdy steruje ze "
+                   "swojego telefonu.")
+    przyciski = ("gora", "dol", "start")
+    params = Gra.params + [Param("tryb", "Tryb", "choice", "komputer", options=["komputer", "dwoje"])]
+    LEWA, PRAWA, PILKA = NIEBIESKI, CZERWONY, WHITE
+    # Prędkość piłki w krokach w poziomie na tick: (normalny, łatwy). 0,6 = ok. 2,8 s przez planszę przy 100 ms.
+    V_START = (0.60, 0.50)  # pierwszy set
+    V_SET = (0.08, 0.06)  # każdy następny set (z komputerem)
+    PRZYSPIESZENIE = (0.03, 0.02)  # każde odbicie paletką
+    VMAX = (1.00, 0.80)
+    SERW_S = 1.0  # tyle piłka stoi na środku przed serwem
+
+    def setup(self) -> None:
+        # `we_dwoje`, nie `tryb`: `tryb` to pole Pamięci kolorów i autopilota podglądu.
+        self.we_dwoje = self.p["tryb"] == "dwoje"
+        self.strony = 2 if self.we_dwoje else 1
+        super().setup()
+
+    @property
+    def liczy_rekord(self) -> bool:
+        return not self.we_dwoje
+
+    def _poz(self) -> int:
+        return 1 if self.latwy else 0
+
+    def nowa_gra(self) -> None:
+        self.dl = 5 if self.latwy else 4
+        srodek = 1 + (HEIGHT - 1 - self.dl) // 2
+        self.py = {1: srodek, 2: srodek}  # górny piksel paletki: 1 = lewa, 2 = prawa
+        self.punkty = [0, 0]  # lewy, prawy
+        self.zycia = 0
+        self._blad = 0  # komputer: o tyle wierszy chybia celu (losowane przy odbiciu gracza)
+        self._licznik_komp = 0
+        self.kx, self.nach, self.v = -1, 1, self._v_startowa()
+        self._ax = self._ay = 0.0
+        self._serwuj(self.rng.choice((-1, 1)) if self.we_dwoje else -1)
+
+    def _v_startowa(self) -> float:
+        p = self._poz()
+        return min(self.VMAX[p], self.V_START[p] + self.V_SET[p] * (self.etap - 1))
+
+    def _serwuj(self, kx: int) -> None:
+        """Piłka na środek; po `SERW_S` rusza w stronę `kx`."""
+        self.bx, self.by = (WIDTH - 1) // 2, HEIGHT // 2
+        self._serw = self._ticki(self.SERW_S)
+        self._kx_serwu = kx
+
+    def _pokrywa(self, strona: int, y: int) -> bool:
+        return self.py[strona] <= y < self.py[strona] + self.dl
+
+    # ------------------------------------------------------------------ tick
+    def krok(self, zbocza: list[str]) -> None:
+        self._ruch_paletki(1, zbocza, self.trzymane)
+        if self.we_dwoje:
+            self._ruch_paletki(2, self.zbocza_strony[2], self.trzymane_strony[2])
+        else:
+            self._komputer()
+        if self._serw:
+            self._serw -= 1
+            if not self._serw:
+                self.kx, self.nach = self._kx_serwu, self.rng.choice((-1, 1))
+                self.v = self._v_startowa()
+                self._ax = self._ay = 0.0
+            return
+        self._ax += self.v
+        if self._ax >= 1:
+            self._ax -= 1
+            self._krok_pilki()
+
+    def _ruch_paletki(self, strona: int, zbocza: list[str], trzymane: set[str], ruch: int | None = None) -> None:
+        if ruch is None:
+            ruch = 0
+            if "gora" in zbocza or "gora" in trzymane:
+                ruch -= 1
+            if "dol" in zbocza or "dol" in trzymane:
+                ruch += 1
+        self.py[strona] = max(1, min(HEIGHT - self.dl, self.py[strona] + ruch))
+
+    def _komputer(self) -> None:
+        """Prawa paletka z komputerem: rusza za piłką dopiero od progu kolumny, z ograniczoną prędkością i błędem."""
+        self._licznik_komp += 1
+        etap = self.etap - 1
+        prog = max(6, 13 - 2 * etap) if self.latwy else max(4, 10 - 2 * etap)
+        if not self._serw and self.kx > 0 and self.bx >= prog:
+            cel, okres = self.by + self._blad, (3 if self.latwy else 2)
+        else:
+            cel, okres = 1 + (HEIGHT - 1 - self.dl) // 2 + (self.dl - 1) / 2, 4  # wraca do środka
+        if self._licznik_komp < okres:
+            return
+        self._licznik_komp = 0
+        srodek = self.py[2] + (self.dl - 1) / 2
+        if srodek < cel - 0.5:
+            self._ruch_paletki(2, [], set(), 1)
+        elif srodek > cel + 0.5:
+            self._ruch_paletki(2, [], set(), -1)
+
+    def _krok_pilki(self) -> None:
+        # (1) pion: pół-kroki w akumulatorze, odbicie od brzegu (wiersze 1 i 19; wiersz 0 to punkty)
+        self._ay += self.nach
+        dy = 0
+        if self._ay >= 2:
+            dy, self._ay = 1, self._ay - 2
+        elif self._ay <= -2:
+            dy, self._ay = -1, self._ay + 2
+        ny = self.by + dy
+        if ny < 1 or ny > HEIGHT - 1:
+            self.nach, self._ay = -self.nach, -self._ay
+            ny = self.by - dy
+        # (2) poziom: odbicie tylko z kolumny tuż przed paletką; minięta piłka wchodzi w kolumnę paletki
+        nx = self.bx + self.kx
+        for strona, przed, kx, odbita in ((1, 1, -1, 2), (2, WIDTH - 2, 1, WIDTH - 3)):
+            if self.bx == przed and self.kx == kx and (self._pokrywa(strona, ny) or self._pokrywa(strona, self.by)):
+                p = self._poz()
+                trafiony = min(max(ny - self.py[strona], 0), self.dl - 1)
+                self.kx, self.nach, self._ay = -kx, KAT_PALETKI[self.dl][trafiony], 0.0
+                self.v = min(self.VMAX[p], self.v + self.PRZYSPIESZENIE[p])
+                nx = odbita
+                if strona == 1:
+                    self._blad = self.rng.choice((-2, -1, 0, 1, 2) if self.latwy else (-1, 0, 1))
+                break
+        if nx < 0:
+            self._punkt(2)
+            return
+        if nx > WIDTH - 1:
+            self._punkt(1)
+            return
+        self.bx, self.by = nx, ny
+
+    def _punkt(self, strona: int) -> None:
+        self.punkty[strona - 1] += 1
+        do_tracacego = 1 if strona == 1 else -1  # serw w stronę tego, kto stracił punkt
+        if self.we_dwoje:
+            self.wynik = self.punkty[0]
+            if self.punkty[strona - 1] >= DO_PUNKTOW:
+                self.przegrana()  # koniec meczu (bez rekordu: liczy_rekord = False)
+                return
+        else:
+            if strona == 1:
+                self.wynik += 1
+            if self.punkty[0] >= DO_PUNKTOW:
+                self.etap += 1  # wygrany set: następny etap, szybciej
+                self.punkty = [0, 0]
+                self.przejscie = True
+                self._serwuj(-1)
+                return
+            if self.punkty[1] >= DO_PUNKTOW:
+                self.przegrana()
+                return
+        self._serwuj(do_tracacego)
+
+    # --------------------------------------------------------------- rysunek
+    def rysuj(self, frame: Frame) -> None:
+        for i in range(min(self.punkty[0], DO_PUNKTOW)):
+            put(frame, 2 * i, 0, self.LEWA)
+        for i in range(min(self.punkty[1], DO_PUNKTOW)):
+            put(frame, WIDTH - 1 - 2 * i, 0, self.PRAWA)
+        for strona, x, kolor in ((1, 0, self.LEWA), (2, WIDTH - 1, self.PRAWA)):
+            for y in range(self.py[strona], self.py[strona] + self.dl):
+                put(frame, x, y, kolor)
+        put(frame, self.bx, self.by, self.PILKA)
+
+    def rysuj_koniec(self, frame: Frame) -> None:
+        if not self.we_dwoje:
+            super().rysuj_koniec(frame)
+            return
+        # „5 – 3” w kolorach paletek: cyfra lewego, biała kreska, cyfra prawego (cyfry 3 px szerokości)
+        liczba(frame, self.punkty[0], 8, kolor=self.LEWA, x0=5)
+        put(frame, 9, 10, WHITE)
+        put(frame, 10, 10, WHITE)
+        liczba(frame, self.punkty[1], 8, kolor=self.PRAWA, x0=12)
+
+    def dodatki(self) -> dict[str, Any]:
+        return {"punkty": list(self.punkty)}

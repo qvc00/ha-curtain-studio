@@ -318,13 +318,15 @@ sprawdz(len({tuple(k) for k in klatki}) == 2, "ekran startowy miga (dwie różne
 
 
 # =================================================================== budżet zmian (wspólne dla gier)
-def budzet(gra_id: str, poziom: str, ticki: int = 3000, seed: int = 7, przyciski=None) -> tuple[int, int, int]:
+def budzet(gra_id: str, poziom: str, ticki: int = 3000, seed: int = 7, przyciski=None,
+           params=None) -> tuple[int, int, int]:
     """Losowe wejście przez `ticki` ticków: (największa liczba zmian w fazie „gra” poza przejściem, ticki przejścia
-    w grze, liczba skończonych partii)."""
+    w grze, liczba skończonych partii). `params` – dodatkowe parametry gry (np. tryb); gra dwustronna dostaje też
+    losowe naciśnięcia strony 2."""
     import random
 
     rng = random.Random(seed)
-    g = G.utworz_gre(gra_id, {"poziom": poziom}, seed=seed)
+    g = G.utworz_gre(gra_id, {"poziom": poziom, **(params or {})}, seed=seed)
     przyciski = przyciski or [p for p in g.przyciski if p != "start"]
     poprzednia = g.next()
     najwiecej = przejscia = partie = 0
@@ -341,6 +343,12 @@ def budzet(gra_id: str, poziom: str, ticki: int = 3000, seed: int = 7, przyciski
                 g.wcisnij(p, True)
             elif r < 0.2:
                 g.wcisnij(p, False)
+            if g.strony == 2:
+                r = rng.random()
+                if r < 0.08:
+                    g.wcisnij(p, True, 2)
+                elif r < 0.2:
+                    g.wcisnij(p, False, 2)
         faza = g.faza
         klatka = g.next()
         if g.faza == "gra":
@@ -726,6 +734,166 @@ for poziom in ("normalny", "latwy"):
     najwiecej, przejscia, partie = budzet("pamiec", poziom)
     sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
             f"Pamięć {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, {przejscia} przejść, {partie} partii")
+
+# =================================================================== Paletki
+def paletki(tryb: str = "komputer", poziom: str = "normalny", seed: int = 1):
+    """Paletki w fazie „gra”, po serwie (piłka w ruchu)."""
+    g = G.utworz_gre("paletki", {"poziom": poziom, "tryb": tryb}, seed=seed)
+    do_gry(g)
+    g._serw = 0
+    return g
+
+
+def pilka(g, bx: int, by: int, kx: int, nach: int, v: float = 1.0, ax: float = 0.0) -> None:
+    g.bx, g.by, g.kx, g.nach, g.v, g._ax, g._ay = bx, by, kx, nach, v, ax, 0.0
+
+
+P = G.Paletki
+sprawdz(P.id == "paletki" and P.name == "Paletki" and [k for k in G.GRY if k != "kropka"]
+        == ["waz", "cegly", "obrona", "pamiec", "paletki"], "Paletki: piąta gra (ostatni kafel), nazwa")
+sprawdz(P.przyciski == ("gora", "dol", "start") and {x["id"]: x for x in G.lista_gier()}["paletki"]["tryby"]
+        == ["komputer", "dwoje"], "Paletki: przyciski góra / dół / Start, tryby komputer i dwoje")
+
+# odbicie od brzegu: wiersze 1 i 19, nigdy 0
+g = paletki()
+pilka(g, 10, 3, 1, -2)
+wiersze = []
+for _ in range(5):
+    tick(g)
+    wiersze.append(g.by)
+sprawdz(min(wiersze) == 1 and 0 not in wiersze and g.nach == 2, f"piłka odbija się od wiersza 1 ({wiersze}, nach {g.nach})")
+g = paletki()
+pilka(g, 10, 17, -1, 2)
+wiersze = []
+for _ in range(5):
+    tick(g)
+    wiersze.append(g.by)
+sprawdz(max(wiersze) == 19 and g.nach == -2, f"…i od wiersza 19 ({wiersze})")
+
+# odbicie od lewej paletki: kąt z miejsca trafienia, przyspieszenie, VMAX
+for y, nach_oczek in ((8, -2), (9, -1), (10, 1), (11, 2)):
+    g = paletki()
+    g.py[1] = 8
+    pilka(g, 1, y, -1, 0, v=0.6, ax=0.5)
+    tick(g)
+    sprawdz(g.kx == 1 and g.bx == 2 and g.nach == nach_oczek and abs(g.v - 0.63) < 1e-9,
+            f"odbicie pikselem {y - 8} paletki: nach {g.nach} (oczek. {nach_oczek}), v {g.v:.2f}")
+g = paletki()
+g.py[1] = 8
+pilka(g, 1, 9, -1, 0, v=0.99, ax=0.5)
+tick(g)
+sprawdz(g.v == P.VMAX[0], f"prędkość nie przekracza VMAX ({g.v})")
+g = paletki(poziom="latwy")
+sprawdz(g.dl == 5 and P.VMAX[1] == 0.8, "łatwy: paletka 5, VMAX 0,8")
+g.py[1] = 8
+pilka(g, 1, 10, -1, 0, v=0.5, ax=0.5)
+tick(g)
+sprawdz(g.nach == 0 and abs(g.v - 0.52) < 1e-9, f"łatwy: środek paletki = poziomo, +0,02 ({g.nach}, {g.v:.2f})")
+
+# minięta piłka: przelot przez kolumnę paletki, punkt dla drugiej strony, serw w stronę tracącego
+g = paletki()
+g.py[1] = 8
+pilka(g, 1, 2, -1, 0)
+tick(g)
+sprawdz(g.bx == 0 and g.punkty == [0, 0], f"minięta piłka wchodzi w kolumnę paletki ({g.bx})")
+tick(g)
+sprawdz(g.punkty == [0, 1] and g.wynik == 0 and (g.bx, g.by) == (9, 10), f"punkt dla prawej, piłka na środku ({g.punkty})")
+stoi = True
+for _ in range(g._ticki(1.0)):
+    stoi = stoi and (g.bx, g.by) == (9, 10)
+    tick(g)
+sprawdz(stoi and g._serw == 0 and g.kx == -1, f"serw po 1 s, w stronę tracącego (kx {g.kx})")
+tick(g, 2)
+sprawdz(g.bx == 8, f"po serwie piłka rusza ({g.bx})")
+
+# z komputerem: sety, etap, koniec i rekord
+wyniki = []
+g = paletki()
+g.przy_koncu = lambda w: (wyniki.append(w), True)[1]
+v1 = g._v_startowa()
+for _ in range(5):
+    g._punkt(1)
+sprawdz(g.etap == 2 and g.punkty == [0, 0] and g.przejscie and g.wynik == 5 and g.faza == "gra",
+        f"5 punktów gracza: set 2, punkty od zera, przejście ({g.etap}, {g.punkty}, {g.wynik})")
+sprawdz(g._v_startowa() > v1 and g._kx_serwu == -1, f"set 2: piłka szybsza ({v1:.2f} → {g._v_startowa():.2f}), serw do gracza")
+g._punkt(1)
+g._punkt(1)
+for _ in range(5):
+    g._punkt(2)
+sprawdz(g.faza == "koniec" and wyniki == [7], f"5 punktów komputera: koniec, rekord z sumą punktów gracza ({wyniki})")
+g = paletki()
+x = g.py[1]
+g.wcisnij("dol", True, 2)
+g.wcisnij("dol", False, 2)
+tick(g)
+sprawdz(g.py[1] == x + 1, "z komputerem: naciśnięcie strony 2 rusza lewą paletką")
+s = g.stan()
+sprawdz(s["punkty"] == [0, 0] and s["tryb"] == "komputer" and s["strony"] == 1 and s["rekordy"] is True,
+        f"stan(): punkty, tryb, strony, rekordy ({s['punkty']}, {s['tryb']}, {s['strony']}, {s['rekordy']})")
+
+# we dwoje: strona 2 = prawa paletka, bez komputera, mecz do 5 bez rekordu
+wyniki = []
+g = paletki("dwoje")
+g.przy_koncu = lambda w: (wyniki.append(w), True)[1]
+l, p = g.py[1], g.py[2]
+g.wcisnij("gora", True, 2)
+g.wcisnij("gora", False, 2)
+tick(g)
+sprawdz(g.py[2] == p - 1 and g.py[1] == l, f"we dwoje: strona 2 rusza prawą paletką ({p} → {g.py[2]})")
+g.wcisnij("dol", True, 1)
+g.wcisnij("dol", False, 1)
+tick(g)
+sprawdz(g.py[1] == l + 1 and g.py[2] == p - 1, "…strona 1 lewą")
+l, p = g.py[1], g.py[2]
+tick(g, 60)
+sprawdz(g.py[1] == l and g.py[2] == p, "paletka bez naciśnięć stoi (bez komputera)")
+s = g.stan()
+sprawdz(s["tryb"] == "dwoje" and s["strony"] == 2 and s["rekordy"] is False, f"stan we dwoje ({s['strony']}, {s['rekordy']})")
+g.punkty = [0, 0]  # piłka mogła już minąć stojące paletki
+for _ in range(4):
+    g._punkt(2)
+g._punkt(1)
+g._punkt(1)
+g._punkt(2)
+sprawdz(g.faza == "koniec" and wyniki == [] and not g.nowy_rekord and g.punkty == [2, 5],
+        f"we dwoje: pierwszy z 5 kończy mecz bez rekordu ({g.punkty}, {wyniki})")
+frame = tick(g)
+sprawdz(sum(1 for v in frame if v == P.LEWA) >= 5 and sum(1 for v in frame if v == P.PRAWA) >= 5
+        and frame[10 * 20 + 9] == G.WHITE and frame[10 * 20 + 10] == G.WHITE, "ekran końca we dwoje: „2 – 5” w kolorach paletek")
+
+# komputer da się ograć, a sam też zdobywa punkty. Autopilot gracza celuje brzegiem paletki i rusza późno (piłka
+# w kolumnach 0–7, jak człowiek z opóźnieniem); bez spóźnienia paletka 1 px na tick dogania każdą piłkę.
+g = G.utworz_gre("paletki", {"poziom": "normalny"}, seed=5)
+zdobyte = {1: 0, 2: 0}
+oryg = g._punkt
+
+
+def licz(strona: int) -> None:
+    zdobyte[strona] += 1
+    oryg(strona)
+
+
+g._punkt = licz
+for _ in range(3000):
+    if g.faza in ("czeka", "koniec") and g._tick_fazy > 15:
+        stuknij(g, "start")
+    elif g.faza == "gra" and g.kx < 0 and g.bx <= 7 and not g._serw:
+        cel = g.by - (g.dl - 1 if g.nach > 0 else 0)  # piłka w brzeg paletki
+        if g.py[1] < cel:
+            stuknij(g, "dol")
+        elif g.py[1] > cel:
+            stuknij(g, "gora")
+    tick(g)
+    if zdobyte[1] and zdobyte[2]:
+        break
+sprawdz(zdobyte[1] >= 1 and zdobyte[2] >= 1, f"komputer do ogrania i sam zdobywa punkty ({zdobyte})")
+
+for tryb in ("komputer", "dwoje"):
+    for poziom in ("normalny", "latwy"):
+        najwiecej, przejscia, partie = budzet("paletki", poziom, params={"tryb": tryb})
+        sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
+                f"Paletki {tryb} {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, "
+                f"{przejscia} przejść, {partie} partii")
 
 print()
 if BLEDY:
