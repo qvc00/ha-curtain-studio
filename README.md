@@ -18,6 +18,17 @@ author – see `LICENSE`), based on upstream v2.3.0. Version `2.3.0+dk.N`. Chang
 - **Smoother fast animations** – a full picture (6 messages, twice the time of a delta) every 200 frames instead of
   every 20 (each job, error and new table still starts with one); entities get per-frame numbers at most once a
   second (at 10 fps every frame was a recorder row), the panel still every frame; frames/s = frames in the last second.
+- **Games (2.3.0+dk.6)** – Wąż (snake), Cegły (bricks), Obrona (defence against alien waves) and Pamięć kolorów
+  (colour memory), played live on the curtain. A second sidebar page, **Gry** (`/curtain-games`), is open to every
+  signed-in user (no admin): pick a game, level (easy / normal), tick (100 / 150 ms) and player, press "Graj", then
+  steer with the touch stick (phone, tablet), on-screen arrows or the keyboard (arrows, Space or Z = A, X = B,
+  Enter or P = Start / pause) or a gamepad (Gamepad API: D-pad or left stick, A, B, Start). Records per game, level
+  and player in `.storage/curtain_studio.gry` (players are added on the page; only an admin removes one). Service
+  `curtain_studio.play_game` (`game`, `level`, `tempo`, `player`) starts a game from an automation or voice. With no
+  press for 2 minutes the game ends and the curtain shows what it showed before (off, the schedule, a native scene,
+  a colour, the effect or picture that was playing); the schedule waits while a game runs. Games are not in the
+  light's effect list, the schedule or playlists. Kiosk mode: `/curtain-games?kiosk=1&dotyk=1&powrot=<path>` fills
+  the screen, "← Wróć" and 2 minutes with no touch go to `<path>`. Mock-up without HA: `tools/gry_makieta.html`.
 - Tests without Home Assistant: `for t in tests/test_*.py; do python3 "$t"; done`; image comparison old vs new:
   `python3 tools/zdjecie.py PHOTO…`.
 

@@ -52,7 +52,7 @@ from .sources import validate_action
 from .transport import NATIVE_SCENES, PAUSE_KEYS
 
 _LOGGER = logging.getLogger(__name__)
-VERSION = "2.3.0+dk.5"
+VERSION = "2.3.0+dk.6"
 PLATFORMS = [
     Platform.BUTTON,
     Platform.LIGHT,
@@ -784,7 +784,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     stored = await store.async_load() or {}
     rekordy_store: Store = Store(hass, 1, f"{DOMAIN}.gry")
     data["rekordy_store"] = rekordy_store
-    data["rekordy"] = Rekordy(await rekordy_store.async_load())
+    try:
+        data["rekordy"] = Rekordy(await rekordy_store.async_load())
+    except (ValueError, TypeError, AttributeError) as err:  # never block the integration over the games file
+        _LOGGER.warning("Curtain Studio: games records ignored (%s), starting with an empty table", err)
+        data["rekordy"] = Rekordy()
     try:
         calibration.AKTYWNA.ustaw(stored.get("points") or calibration.PUNKTY_NEUTRALNE, bool(stored.get("solid")))
     except (ValueError, TypeError, AttributeError) as err:

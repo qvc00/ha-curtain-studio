@@ -133,8 +133,12 @@ class Scheduler:
         self._applied.clear()
         await self.tick()
 
-    async def resume(self) -> None:
-        self._applied.clear()
+    async def resume(self, address: str | None = None) -> None:
+        """Apply the schedule again now; `address` = only that curtain (after a game), the others keep what they show."""
+        if address is None:
+            self._applied.clear()
+        else:
+            self._applied.pop(address, None)
         await self.tick()
 
     def snapshot(self) -> dict[str, Any]:
@@ -208,8 +212,8 @@ class Scheduler:
             rule, until = self.active_rule(now, engine.address)
             if status["active"] is None and rule is not None:
                 status["active"], status["until"] = rule["name"], until.isoformat() if until else None
-            if getattr(engine, "gra", None) is not None:
-                # A game is on (gry.py): a new rule must not cut it short. _applied stays as it was, so the first
+            if getattr(engine, "gra_zajmuje", False):
+                # A game is on or starting (gry.py): a new rule must not cut it short. _applied stays as it was, so the first
                 # tick after the game applies the rule that is due by then.
                 continue
             if not self.config["enabled"]:

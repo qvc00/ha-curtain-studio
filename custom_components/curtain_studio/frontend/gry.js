@@ -154,6 +154,8 @@ class CurtainStudioGry extends HTMLElement {
     this.poziom = czytaj(KLUCZ_POZIOM, "normalny") === "latwy" ? "latwy" : "normalny";
     this.tempo = czytaj(KLUCZ_TEMPO, "100") === "150" ? 150 : 100;
     this.gracz = null; // "" = guest; null = not settled yet
+    this._poOtwarciu = true; // the first package after opening / reconnecting (see _paczka)
+    this._wybieram = false; // choosing another game while one runs ("Inna gra")
     this._zrodla = { klaw: new Set(), pad: new Set(), dotyk: new Set(), ekran: new Set() };
     this._joyKierunek = null;
     const q = new URLSearchParams(location.search);
@@ -207,6 +209,7 @@ class CurtainStudioGry extends HTMLElement {
       this._paczka(w);
     } catch (e) {
       this._blad(e);
+      this._kioskZeruj(); // a kiosk still goes back after 2 minutes
       return;
     }
     this.wybrana = this.gry.some((g) => g.id === this.parGra) ? this.parGra : this.gry[0]?.id;
@@ -216,7 +219,10 @@ class CurtainStudioGry extends HTMLElement {
   }
 
   connectedCallback() {
-    if (this._hass && this.gry.length && !this._unsubGra) this._polacz();
+    if (this._hass && this.gry.length && !this._unsubGra) {
+      this._poOtwarciu = true;
+      this._polacz();
+    }
   }
   disconnectedCallback() {
     for (const k of ["_unsubGra", "_unsubKlatki"]) {
@@ -274,6 +280,7 @@ class CurtainStudioGry extends HTMLElement {
               <div class="gracz"><input id="imie" maxlength="20" placeholder="Imię nowego gracza"><button class="sec" id="dodaj">Dodaj gracza</button></div>
             </div>
             <button class="act graj" id="graj">Graj</button>
+            <button class="link" id="wroc-gra" hidden style="margin-top:12px">← Wróć do trwającej gry</button>
           </div>
           <div style="display:flex; flex-direction:column; gap:12px; min-width:0">
             <div class="card"><h3 id="rek-tytul-w">Rekordy</h3><div id="rek-w"></div></div>
@@ -286,6 +293,7 @@ class CurtainStudioGry extends HTMLElement {
             <span class="faza" id="faza"></span><span class="liczby" id="liczby"></span><span class="rekord" id="nowy" hidden>Nowy rekord!</span>
             <span class="grow"></span>
             <div class="gracz"><span class="lbl">Gra:</span><select id="gracz-k"></select></div>
+            <button class="sec" id="inna">Inna gra</button>
             <button class="warn" id="zakoncz">Zakończ grę</button>
           </div>
           <div class="pult">
@@ -335,6 +343,16 @@ class CurtainStudioGry extends HTMLElement {
       ev.currentTarget.blur();
       this._graj();
     });
+    this.$("inna").addEventListener("click", (ev) => {
+      ev.currentTarget.blur();
+      this._puscWszystko();
+      this._wybieram = true;
+      this._odswiez();
+    });
+    this.$("wroc-gra").addEventListener("click", () => {
+      this._wybieram = false;
+      this._odswiez();
+    });
     this.$("zakoncz").addEventListener("click", (ev) => {
       ev.currentTarget.blur();
       this._ws({ type: "curtain_studio/gra/zakoncz" });
@@ -368,18 +386,24 @@ class CurtainStudioGry extends HTMLElement {
       const ostatni = czytaj(KLUCZ_GRACZ, "");
       this.gracz = this.gracze.find((g) => g.toLowerCase() === imie) ?? (this.gracze.includes(ostatni) ? ostatni : "");
     }
-    // A game seen for the first time here (opened on a running game, e.g. one started by voice): the record of this
-    // round goes to the player chosen on this page.
-    if (this.stan && !byla && this.gracz !== null && (this.stan.gracz || "") !== this.gracz) {
-      this._wyslij({ type: "curtain_studio/gra/gracz", gracz: this.gracz || null });
+    // Opened on a running game without a player (e.g. started by voice): the round's record goes to the player chosen
+    // here. Only on opening and only then – a second open panel never takes over someone else's round.
+    const otwarcie = this._poOtwarciu;
+    this._poOtwarciu = false;
+    if (otwarcie && this.stan && !this.stan.gracz && this.gracz) {
+      this._wyslij({ type: "curtain_studio/gra/gracz", gracz: this.gracz });
     }
-    if (!this.stan && byla) this._puscWszystko();
+    if (!this.stan && byla) {
+      this._puscWszystko();
+      this._wybieram = false;
+    }
     this._odswiez();
   }
 
   _odswiez() {
     if (!this.gry.length) return;
-    const gra = !!this.stan;
+    const gra = !!this.stan && !this._wybieram;
+    this.$("wroc-gra").hidden = !this.stan;
     this.$("wybor").hidden = gra;
     this.$("konsola").hidden = !gra;
     if (!gra && !this._ostre) {
@@ -462,7 +486,12 @@ class CurtainStudioGry extends HTMLElement {
   }
 
   async _graj() {
-    await this._ws({ type: "curtain_studio/gra/start", gra: this.wybrana, poziom: this.poziom, tempo: this.tempo, gracz: this.gracz || null });
+    // While a game runs this starts the new one in its place (the curtain later brings back what was on before both).
+    const w = await this._ws({ type: "curtain_studio/gra/start", gra: this.wybrana, poziom: this.poziom, tempo: this.tempo, gracz: this.gracz || null });
+    if (w) {
+      this._wybieram = false;
+      this._odswiez();
+    }
   }
 
   _ustawGracza(g) {
@@ -521,7 +550,7 @@ class CurtainStudioGry extends HTMLElement {
     const po = Object.values(this._zrodla).some((s) => s.has(przycisk));
     if (wcisniety) this._kioskZeruj();
     this.shadowRoot.querySelectorAll(`.ster [data-p="${przycisk}"]`).forEach((b) => b.classList.toggle("on", po));
-    if (przed !== po && this.stan) this._wyslij({ type: "curtain_studio/gra/wejscie", przycisk, wcisniety: po });
+    if (przed !== po && this.stan && !this._wybieram) this._wyslij({ type: "curtain_studio/gra/wejscie", przycisk, wcisniety: po });
   }
   _puscWszystko(zrodla = Object.keys(this._zrodla)) {
     for (const z of zrodla) for (const p of [...this._zrodla[z]]) this._ustaw(z, p, false);
@@ -558,11 +587,11 @@ class CurtainStudioGry extends HTMLElement {
       b.addEventListener("pointerdown", (ev) => {
         ev.preventDefault();
         try {
-          b.setPointerCapture(ev.pointerId);
+          b.releasePointerCapture(ev.pointerId); // touch captures implicitly: without this no pointerleave
         } catch {}
         this._ustaw("ekran", p, true);
       });
-      for (const typ of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(typ, () => this._ustaw("ekran", p, false));
+      for (const typ of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(typ, () => this._ustaw("ekran", p, false));
     });
     const joy = this.$("joy");
     const galka = this.$("galka");
@@ -620,7 +649,8 @@ class CurtainStudioGry extends HTMLElement {
         this._padSprawdz();
         return;
       }
-      this.$("pad").textContent = `Pad: ${pad.id}`;
+      const etykieta = `Pad: ${pad.id}`;
+      if (this.$("pad").textContent !== etykieta) this.$("pad").textContent = etykieta;
       const teraz = new Set();
       for (const [i, p] of Object.entries(PAD)) if (pad.buttons[i]?.pressed) teraz.add(p);
       const [ax = 0, ay = 0] = pad.axes || [];

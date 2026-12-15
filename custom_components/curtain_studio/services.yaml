@@ -537,7 +537,7 @@ play_game:
           options: ["100", "150"]
     player:
       name: Player
-      description: Name from the Games panel list; the record goes to this player. Empty = guest.
+      description: Name from the Games panel list; the record goes to this player. Empty or not on the list = guest.
       selector:
         text:
 

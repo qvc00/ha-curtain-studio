@@ -119,6 +119,7 @@ class CurtainEngine:
         # The game on the curtain (gry.py) while its job runs: input goes to it only when job_serial == _gra_serial.
         self.gra: Gra | None = None
         self._gra_serial = 0
+        self._gra_startuje = 0  # graj() calls between their start and the game's work() (gra_zajmuje)
         self._gra_wejscie_at = 0.0
         self.gra_gracz: str | None = None
         # What the curtain showed before the game (back after the game's natural end) and the last play() call.
@@ -287,14 +288,22 @@ class CurtainEngine:
         origin: str = "manual",
         item: str | None = None,
         gra: bool = False,
+        ostatnia: dict[str, Any] | None = None,
     ) -> int:
         """Stop the job in flight and start a new one. Never call it from inside a curtain job: it would wait in
         stop() for itself. In Home Assistant the task starts eagerly: `work` runs up to its first await before
-        this returns."""
+        this returns. `gra`: a game – what was on is noted first (under the lock, so no newer action slips in
+        between) and an off curtain is switched on. `ostatnia`: the play() call to bring back after a game."""
         async with self._job_lock:
+            if gra and self.gra is None:
+                self._przed_gra = self._zapamietaj_przed_gra()  # a game after a game keeps the original
             await self.stop()
-            if not gra:
+            if gra:
+                if self.showing == "off" or self.link.state.get("power") is False:
+                    await self.turn_on()
+            else:
                 self._przed_gra = None  # new content: nothing to bring back after a game
+                self._ostatnia_akcja = ostatnia
             self._stop = asyncio.Event()
             self._last_frame_at = None
             self._frame_times.clear()
@@ -380,14 +389,14 @@ class CurtainEngine:
         name: str | None = None,
     ) -> int:
         """Start any action (see sources.py). duration=None plays it to its natural end."""
-        # Kept so that a game can bring back a job that was still running when the game started.
-        self._ostatnia_akcja = {"action": action, "name": name, "origin": origin, "duration": duration}
+        # Kept (by start(), under the lock) so that a game can bring back a job still running when the game started.
+        ostatnia = {"action": action, "name": name, "origin": origin, "duration": duration}
         t = action.get("type")
         if t == "off":
             return await self.turn_off(origin=origin)
         if t == "playlist":
             playlist = library(self.hass).playlist(action["id"])
-            return await self.play_playlist(playlist, origin=origin)
+            return await self.play_playlist(playlist, origin=origin, ostatnia=ostatnia)
         if t in ("scene", "music"):
             return await self.native(action, origin=origin, name=name)
         if t == "item":
@@ -401,9 +410,11 @@ class CurtainEngine:
             deadline = None if duration is None else monotonic() + duration
             await self.run_source(action_source(self.hass, action, repeat=repeat), deadline)
 
-        return await self.start(job or _job_name(action), work, origin=origin, item=name)
+        return await self.start(job or _job_name(action), work, origin=origin, item=name, ostatnia=ostatnia)
 
-    async def play_playlist(self, playlist: dict[str, Any], *, origin: str = "manual") -> int:
+    async def play_playlist(
+        self, playlist: dict[str, Any], *, origin: str = "manual", ostatnia: dict[str, Any] | None = None
+    ) -> int:
         steps = list(playlist.get("steps") or [])
         if not steps:
             raise ValueError("the playlist is empty")
@@ -438,7 +449,9 @@ class CurtainEngine:
                 if not loop:
                     return
 
-        return await self.start(f"playlist {playlist['name']}", work, origin=origin, item=playlist["name"])
+        return await self.start(
+            f"playlist {playlist['name']}", work, origin=origin, item=playlist["name"], ostatnia=ostatnia
+        )
 
     async def native(self, action: dict[str, Any], *, origin: str = "manual", name: str | None = None) -> int:
         """Built-in scene or music mode: the curtain animates by itself, no uploads. Not from inside a job."""
@@ -586,10 +599,6 @@ class CurtainEngine:
         gra = utworz_gre(gra_id, {"poziom": poziom, "tempo": str(tempo)})
         if przy_koncu is not None:
             gra.przy_koncu = lambda wynik: przy_koncu(wynik, self.gra_gracz)  # the player at the end, not the start
-        if self.gra is None:
-            self._przed_gra = self._zapamietaj_przed_gra()  # a game after a game keeps the original
-        if self.showing == "off" or self.link.state.get("power") is False:
-            await self.turn_on()
 
         async def work() -> None:
             # The task starts eagerly (inside start(), before it returns): the game state is set here, before the
@@ -608,9 +617,22 @@ class CurtainEngine:
                     async_dispatcher_send(self.hass, SIGNAL_GRA.format(self.address), None)
                 if ok:
                     # A separate task: the job must not wait in stop() for itself (restoring stops this job).
-                    self.hass.async_create_task(self._po_grze(serial))
+                    self.hass.async_create_background_task(
+                        self._po_grze(serial), name=f"curtain_studio {self.address} after game"
+                    )
 
-        return await self.start(f"gra {gra.name}", work, origin=origin, item=gracz or gra.name, gra=True)
+        # From here until the game's work() runs the scheduler already sees a game (gra_zajmuje): a tick while
+        # start() waits for the lock or in stop() must not queue a rule that would end the new game.
+        self._gra_startuje += 1
+        try:
+            return await self.start(f"gra {gra.name}", work, origin=origin, item=gra.name, gra=True)
+        finally:
+            self._gra_startuje -= 1
+
+    @property
+    def gra_zajmuje(self) -> bool:
+        """A game runs or is starting: the scheduler leaves this curtain alone."""
+        return self.gra is not None or self._gra_startuje > 0
 
     async def _zrodlo_gry(self, gra: Gra) -> AsyncIterator[Show]:
         """Game frames until it is ended (zakoncz_gre) or nobody pressed anything for GRA_BEZCZYNNOSC_S."""
@@ -692,8 +714,10 @@ class CurtainEngine:
         try:
             if typ == "harmonogram":
                 harmonogram = self._harmonogram()
-                if harmonogram is not None:
-                    await harmonogram.resume()
+                if harmonogram is not None and harmonogram.config.get("enabled"):
+                    await harmonogram.resume(self.address)  # only this curtain: others keep what they show
+                else:
+                    await self.turn_off()  # the schedule was switched off during the game
             elif typ == "native":
                 await self.native(przed["action"])
             elif typ == "color":

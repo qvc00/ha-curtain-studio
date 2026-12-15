@@ -135,7 +135,9 @@ def ws_gra_subscribe(hass, connection, msg) -> None:
     push()
 
 
-@websocket_api.websocket_command({vol.Required("type"): "curtain_studio/gra/gracz_dodaj", vol.Required("imie"): str})
+@websocket_api.websocket_command(
+    {vol.Required("type"): "curtain_studio/gra/gracz_dodaj", CURTAIN: vol.Any(str, None), vol.Required("imie"): str}
+)
 @websocket_api.async_response
 @_guard
 async def ws_gra_gracz_dodaj(hass, connection, msg):
@@ -146,7 +148,9 @@ async def ws_gra_gracz_dodaj(hass, connection, msg):
     return {"gracze": _rekordy(hass).gracze()}
 
 
-@websocket_api.websocket_command({vol.Required("type"): "curtain_studio/gra/gracz_usun", vol.Required("imie"): str})
+@websocket_api.websocket_command(
+    {vol.Required("type"): "curtain_studio/gra/gracz_usun", CURTAIN: vol.Any(str, None), vol.Required("imie"): str}
+)
 @websocket_api.require_admin
 @websocket_api.async_response
 @_guard

@@ -75,6 +75,23 @@ zepsute = R.Rekordy({"gracze": ["A", 5, "", "B"], "rekordy": {"waz": {"normalny"
 sprawdz(zepsute.gracze() == ["A", "B"] and zepsute.tabela() == {"waz": {"normalny": [{"gracz": "B", "wynik": 4, "kiedy": ""}]}},
         f"zepsute wpisy pominięte, reszta zostaje ({zepsute.tabela()})")
 sprawdz(R.Rekordy("nie słownik").gracze() == [], "plik nie-słownik = pusto")
+sprawdz(R.Rekordy({"gracze": 5, "rekordy": [1]}).tabela() == {} and R.Rekordy({"gracze": 5}).gracze() == [],
+        "zły typ list w pliku = pusto, bez wyjątku")
+
+r = R.Rekordy()
+r.dodaj_gracza("Gracz 1")
+sprawdz(r.zglos("cegly", "normalny", "Ktoś Obcy", 5, "2026-12-15")
+        and [w["gracz"] for w in r.tabela()["cegly"]["normalny"]] == [R.GOSC], "imię spoza listy graczy = Gość")
+sprawdz(r.zglos("cegly", "normalny", "gracz 1", 6, "2026-12-15")
+        and r.tabela()["cegly"]["normalny"][0]["gracz"] == "Gracz 1", "imię z listy bez względu na wielkość liter")
+r = R.Rekordy({"gracze": [], "rekordy": {"waz": {"latwy": {f"Dawny {n}": {"wynik": n + 1, "kiedy": "2026-12-01"}
+                                                           for n in range(R.MAX_WPISOW)}}}})
+sprawdz(not r.zglos("waz", "latwy", None, 1, "2026-12-15") and len(r.tabela()["waz"]["latwy"]) == R.MAX_WPISOW,
+        "pełna tabela: wynik słabszy od wszystkich nie wchodzi")
+sprawdz(r.zglos("waz", "latwy", None, 50, "2026-12-15") and len(r.tabela()["waz"]["latwy"]) == R.MAX_WPISOW
+        and r.tabela()["waz"]["latwy"][0]["gracz"] == R.GOSC
+        and all(w["gracz"] != "Dawny 0" for w in r.tabela()["waz"]["latwy"]),
+        f"pełna tabela: lepszy wynik wypiera najsłabszy (najwyżej {R.MAX_WPISOW})")
 
 print()
 if BLEDY:

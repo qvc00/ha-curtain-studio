@@ -194,9 +194,11 @@ class Harmonogram:
     def __init__(self) -> None:
         self.config = {"enabled": True}
         self.wznowienia = 0
+        self.adresy: list = []
 
-    async def resume(self) -> None:
+    async def resume(self, address=None) -> None:
         self.wznowienia += 1
+        self.adresy.append(address)
 
 
 async def czekaj_az(warunek, limit: float = 3.0) -> bool:
@@ -277,7 +279,7 @@ async def testy_gier(hass) -> None:
     sprawdz(not E.gra_ustaw_gracza("Gracz 2"), "gra_ustaw_gracza bez gry → False")
     koniec: list = []
     await E.graj("kropka", gracz="Gracz 1", przy_koncu=lambda w, g: (koniec.append((w, g)), True)[1])
-    sprawdz(E.status["item"] == "Gracz 1", f"status: item = gracz ({E.status['item']})")
+    sprawdz(E.status["item"] == "Kropka", f"status: item = nazwa gry, imię nie trafia do encji ({E.status['item']})")
     await wcisnij(E, "start")
     await wcisnij(E, "a")
     sygnaly.clear()
@@ -359,7 +361,19 @@ async def testy_gier(hass) -> None:
     await E.graj("kropka")
     E.zakoncz_gre()
     await gra_skonczona(E)
-    sprawdz(hass.data[C.DOMAIN]["scheduler"].wznowienia == 1, "po grze z harmonogramu: resume()")
+    sprawdz(hass.data[C.DOMAIN]["scheduler"].adresy == [E.address], "po grze z harmonogramu: resume() tej kurtyny")
+    await E.stop()
+
+    # Przywracanie: harmonogram wyłączony w trakcie gry → kurtyna gaśnie (nie zostaje ekran gry)
+    E = P.CurtainEngine(hass, Lacze(), "gra 7b")
+    hass.data[C.DOMAIN] = {"scheduler": Harmonogram()}
+    await E.play({"type": "effect", "effect": "ogien"}, duration=60, origin="schedule", name="reguła")
+    await E.graj("kropka")
+    hass.data[C.DOMAIN]["scheduler"].config["enabled"] = False
+    E.zakoncz_gre()
+    await gra_skonczona(E)
+    sprawdz(hass.data[C.DOMAIN]["scheduler"].wznowienia == 0 and E.showing == "off",
+            f"harmonogram wyłączony w trakcie gry → po grze kurtyna zgaszona ({E.showing})")
     hass.data.clear()
     await E.stop()
 
@@ -426,6 +440,51 @@ async def test_blokady(hass) -> None:
     sprawdz(zywe == ["b"] and E._task is zadania["b"], f"dwa start() naraz: działa jedno zadanie ({zywe})")
     await E.stop()
 
+    # Gra startuje, gdy kolor (pod blokadą) jeszcze się wysyła: po grze wraca ten kolor, nie stary efekt
+    E = P.CurtainEngine(hass, Lacze(), "blokada kolor")
+    await E.play({"type": "effect", "effect": "dlugi"})
+    wolno = asyncio.Event()
+    stary_kolor = E.link.set_color
+
+    async def wolny_kolor(h, sat, b):
+        await wolno.wait()
+        await stary_kolor(h, sat, b)
+
+    E.link.set_color = wolny_kolor
+    t_kolor = asyncio.ensure_future(E.set_color(120, 100))
+    await asyncio.sleep(0.05)
+    t_gra = asyncio.ensure_future(E.graj("kropka"))
+    await asyncio.sleep(0.01)
+    wolno.set()
+    await t_kolor
+    await t_gra
+    E.link.set_color = stary_kolor
+    sprawdz(E.gra is not None and (E._przed_gra or {}).get("typ") == "color",
+            f"gra po kolorze w trakcie wysyłki: zapamiętany kolor ({(E._przed_gra or {}).get('typ')})")
+    E.zakoncz_gre()
+    await gra_skonczona(E)
+    sprawdz(E.showing == "color" and len(E.link.kolory) == 2, f"po grze wraca kolor ({E.showing}, {E.link.kolory})")
+    await E.stop()
+
+    # play() czeka w stop(), w tym czasie graj(): po grze wraca efekt z play(), nie pustka
+    E = P.CurtainEngine(hass, Lacze(), "blokada play")
+    await E.play({"type": "effect", "effect": "dlugi"})
+    await asyncio.sleep(0.03)
+    t_play = asyncio.ensure_future(E.play({"type": "effect", "effect": "inny"}))
+    await asyncio.sleep(0)
+    t_gra = asyncio.ensure_future(E.graj("kropka"))
+    await asyncio.sleep(0)  # graj() doszedł do start() i czeka na blokadę (play() w stop())
+    sprawdz(E.gra_zajmuje and E.gra is None, "graj() czeka na blokadę: harmonogram już widzi grę (gra_zajmuje)")
+    await t_play
+    await t_gra
+    sprawdz(E.gra is not None and (E._przed_gra or {}).get("action", {}).get("effect") == "inny",
+            f"gra po play() w stop(): zapamiętany efekt z play() ({E._przed_gra})")
+    E.zakoncz_gre()
+    await gra_skonczona(E)
+    sprawdz(E.running and E.status["job"] == "effect inny" and not E.gra_zajmuje,
+            f"po grze wraca efekt „inny” ({E.status['job']})")
+    await E.stop()
+
 
 async def test_harmonogramu(hass) -> None:
     """Harmonogram nie przerywa gry: tick przy trwającej grze nie woła play, po grze – woła."""
@@ -435,16 +494,20 @@ async def test_harmonogramu(hass) -> None:
         graja.append(action)
         return 1
 
-    silnik = types.SimpleNamespace(address="AA", gra=object(), job_serial=0, running=False, status={}, name="k",
+    silnik = types.SimpleNamespace(address="AA", gra_zajmuje=True, job_serial=0, running=False, status={}, name="k",
                                    play=play)
     sys.modules["cs_kopia"].engines = lambda h: {"AA": silnik}
     sch = S.Scheduler(hass)
     sch.config = {"enabled": True, "rules": [], "fallback": {"type": "effect", "effect": "ogien"}}
     await sch.tick()
     sprawdz(graja == [], "harmonogram: tick przy trwającej grze nie woła play")
-    silnik.gra = None
+    silnik.gra_zajmuje = False
     await sch.tick()
     sprawdz(len(graja) == 1, "harmonogram: pierwszy tick po grze stosuje regułę")
+    sch._applied = {"AA": {"key": "x"}, "BB": {"key": "y"}}
+    sys.modules["cs_kopia"].engines = lambda h: {}
+    await sch.resume("AA")
+    sprawdz(set(sch._applied) == {"BB"}, f"resume(adres): tylko ta kurtyna od nowa ({set(sch._applied)})")
 
 
 async def po_wysylkach(n: int) -> None:

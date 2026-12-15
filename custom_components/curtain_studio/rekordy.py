@@ -3,6 +3,9 @@
 Zapis do `.storage/curtain_studio.gry` robi `__init__.py` (Store, zapis z opóźnieniem). Rekord jest osobny dla każdej
 gry, poziomu i gracza; gra bez wybranego gracza zapisuje się pod „Gość”. Usunięcie gracza z listy zostawia jego rekordy.
 
+Imię spoza listy graczy (np. z usługi play_game) liczy się jako „Gość” – nikt bez admina nie dopisze do tabeli imienia,
+którego potem nie da się usunąć; w każdej grze i na każdym poziomie zostaje najwyżej MAX_WPISOW najlepszych wyników.
+
 Format danych: {"wersja": 1, "gracze": [imię…], "rekordy": {gra: {poziom: {gracz: {"wynik": n, "kiedy": "RRRR-MM-DD"}}}}}
 """
 
@@ -14,17 +17,20 @@ from typing import Any
 GOSC = "Gość"
 MAX_GRACZY = 10
 MAX_IMIE = 20
+MAX_WPISOW = 20
 
 
 class Rekordy:
     def __init__(self, dane: dict[str, Any] | None = None) -> None:
         dane = dane if isinstance(dane, dict) else {}
         self._gracze: list[str] = []
-        for imie in dane.get("gracze") or []:
+        gracze = dane.get("gracze")
+        for imie in gracze if isinstance(gracze, list) else []:
             if isinstance(imie, str) and imie.strip() and len(self._gracze) < MAX_GRACZY:
                 self._gracze.append(imie.strip()[:MAX_IMIE])
         self._rekordy: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
-        for gra, poziomy in (dane.get("rekordy") or {}).items():
+        rekordy = dane.get("rekordy")
+        for gra, poziomy in (rekordy if isinstance(rekordy, dict) else {}).items():
             if not isinstance(poziomy, dict):
                 continue
             for poziom, gracze in poziomy.items():
@@ -65,12 +71,17 @@ class Rekordy:
         wynik = int(wynik)
         if wynik <= 0:
             return False
-        gracz = (gracz or "").strip() or GOSC
+        klucz = (gracz or "").strip().casefold()
+        gracz = next((g for g in self._gracze if g.casefold() == klucz), GOSC)  # spoza listy = gość
         miejsce = self._rekordy.setdefault(gra, {}).setdefault(poziom, {})
         stary = miejsce.get(gracz)
         if stary is not None and wynik <= stary["wynik"]:
             return False
         miejsce[gracz] = {"wynik": wynik, "kiedy": kiedy}
+        if len(miejsce) > MAX_WPISOW:  # the order of tabela(): the last one goes
+            ostatni = sorted(miejsce, key=lambda g: (-miejsce[g]["wynik"], miejsce[g]["kiedy"], g))[-1]
+            del miejsce[ostatni]
+            return ostatni != gracz
         return True
 
     def tabela(self) -> dict[str, dict[str, list[dict[str, Any]]]]:
