@@ -329,3 +329,128 @@ class Waz(Gra):
                 kolor = self.GLOWA if i == 0 else self.CIALO
             put(frame, x, y, kolor)
 
+
+
+# =================================================================== Cegły
+# Własne układy etapów: jeden znak = jedna cegła 2×1 px, 10 cegieł w wierszu, wiersze 2–6 kurtyny.
+UKLADY_CEGIEL = (
+    ("##########", "##########", "##########", "##########", "##########"),  # pełne rzędy
+    ("....##....", "..######..", "##########", "..######..", "....##...."),  # romb
+    ("####..####", "####..####", "####..####", "####..####", "####..####"),  # dwa bloki z przerwą
+)
+KOLORY_CEGIEL = (150, 0, 15, 30, 45)  # na wiersz: magenta, czerwony, pomarańczowy, żółty, limonka
+
+
+@zarejestruj
+class Cegly(Gra):
+    """Paletka, piłka i cegły. A wypuszcza piłkę z paletki; trafienie w lewą połowę paletki odbija w lewo, w prawą –
+    w prawo. Trzy własne układy cegieł, potem od nowa; od 3. etapu piłka szybsza."""
+
+    id = "cegly"
+    name = "Cegły"
+    icon = "mdi:wall"
+    description = "Odbijaj piłkę paletką i rozbijaj cegły. A wypuszcza piłkę, kierunki przesuwają paletkę."
+    przyciski = ("lewo", "prawo", "a", "start")
+    PALETKA, PILKA, ZYCIE, ETAP = 90, WHITE, CZERWONY, 100
+
+    def nowa_gra(self) -> None:
+        self.dl = 6 if self.latwy else 4
+        self.px = (WIDTH - self.dl) // 2
+        self.zycia = 5 if self.latwy else 3
+        self._uklad()
+
+    def _uklad(self) -> None:
+        wzor = UKLADY_CEGIEL[(self.etap - 1) % len(UKLADY_CEGIEL)]
+        self.cegly: set[Pole] = {(k, w) for w, wiersz in enumerate(wzor) for k, z in enumerate(wiersz) if z == "#"}
+        self._na_paletke()
+
+    def _na_paletke(self) -> None:
+        self.na_paletce = True
+        self.dx, self.dy = 1, -1
+        self._licznik = 0
+        self.bx, self.by = self.px + (self.dl - 1) // 2, HEIGHT - 2
+
+    def okres(self) -> int:
+        szybko = self.etap >= 3
+        if self.latwy:
+            return 2 if szybko else 3
+        return 1 if szybko else 2
+
+    @staticmethod
+    def cegla(x: int, y: int) -> Pole | None:
+        """Cegła pod pikselem (x, y) albo None."""
+        if 2 <= y <= 6 and 0 <= x < WIDTH:
+            return (x // 2, y - 2)
+        return None
+
+    def krok(self, zbocza: list[str]) -> None:
+        ruch = 0
+        if "lewo" in zbocza or "lewo" in self.trzymane:
+            ruch -= 1
+        if "prawo" in zbocza or "prawo" in self.trzymane:
+            ruch += 1
+        self.px = max(0, min(WIDTH - self.dl, self.px + ruch))
+        if self.na_paletce:
+            self.bx = self.px + (self.dl - 1) // 2
+            if "a" in zbocza:
+                self.na_paletce = False
+                self.dx, self.dy = self.rng.choice((-1, 1)), -1
+            return
+        self._licznik += 1
+        if self._licznik < self.okres():
+            return
+        self._licznik = 0
+        self._ruch_pilki()
+
+    def _ruch_pilki(self) -> None:
+        # Najwyżej jedno odbicie i ruch w jednym kroku; drugie odbicie z rzędu = piłka stoi ten krok.
+        for _ in range(2):
+            nx, ny = self.bx + self.dx, self.by + self.dy
+            if not 0 <= nx < WIDTH:
+                self.dx = -self.dx
+                nx = self.bx + self.dx
+            if ny < 1:  # wiersz 0 to licznik żyć i etapów
+                self.dy = 1
+                ny = self.by + 1
+            dol = HEIGHT - 1
+            if ny == dol and self.dy > 0:
+                trafiona = nx if self.px <= nx < self.px + self.dl else self.bx
+                if self.px <= trafiona < self.px + self.dl:
+                    self.dx = -1 if trafiona < self.px + self.dl / 2 else 1
+                    self.dy = -1
+                    continue
+            if ny > dol:
+                self._strata()
+                return
+            c = self.cegla(nx, ny)
+            if c in self.cegly:
+                self.cegly.discard(c)
+                self.wynik += self.etap
+                self.dy = -self.dy
+                if not self.cegly:
+                    self.etap += 1
+                    self.przejscie = True  # nowy układ cegieł: do 100 zmian naraz
+                    self._uklad()
+                    return
+                continue
+            self.bx, self.by = nx, ny
+            return
+
+    def _strata(self) -> None:
+        self.zycia -= 1
+        if self.zycia <= 0:
+            self.przegrana()
+        else:
+            self._na_paletke()
+
+    def rysuj(self, frame: Frame) -> None:
+        for i in range(self.zycia):
+            put(frame, i * 2, 0, self.ZYCIE)
+        for i in range(min(self.etap, 5)):
+            put(frame, WIDTH - 1 - i * 2, 0, self.ETAP)
+        for k, w in self.cegly:
+            put(frame, 2 * k, 2 + w, KOLORY_CEGIEL[w])
+            put(frame, 2 * k + 1, 2 + w, KOLORY_CEGIEL[w])
+        for x in range(self.px, self.px + self.dl):
+            put(frame, x, HEIGHT - 1, self.PALETKA)
+        put(frame, self.bx, self.by, self.PILKA)

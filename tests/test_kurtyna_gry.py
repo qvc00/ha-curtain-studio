@@ -363,6 +363,94 @@ for poziom in ("normalny", "latwy"):
     sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
             f"Wąż {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, {przejscia} przejść, {partie} partii")
 
+
+# =================================================================== Cegły
+def ruchy_pilki(g, n: int = 1) -> None:
+    for _ in range(n):
+        tick(g, g.okres())
+
+
+c = G.utworz_gre("cegly", seed=2)
+do_gry(c)
+sprawdz(c.zycia == 3 and c.dl == 4 and len(c.cegly) == 50 and c.na_paletce, "Cegły: 3 życia, paletka 4, 50 cegieł")
+stuknij(c, "prawo")
+tick(c)
+sprawdz(c.px == 9 and c.bx == 10 and c.by == 18, f"piłka leży na paletce i jedzie z nią ({c.px}, {c.bx})")
+c.wcisnij("lewo", True)
+tick(c, 3)
+c.wcisnij("lewo", False)
+sprawdz(c.px == 6, f"trzymany kierunek: 1 px na tick ({c.px})")
+ruchy_pilki(c, 3)
+sprawdz(c.na_paletce and c.by == 18, "bez A piłka czeka na paletce")
+stuknij(c, "a")
+tick(c)
+y0 = c.by
+ruchy_pilki(c, 2)
+sprawdz(not c.na_paletce and c.by == y0 - 2, f"A wypuszcza piłkę w górę ({y0} → {c.by})")
+
+c = G.utworz_gre("cegly", seed=2)
+do_gry(c)
+c.na_paletce, c.bx, c.by, c.dx, c.dy = False, 4, 7, 1, -1
+wynik0 = len(c.cegly)
+ruchy_pilki(c)
+sprawdz(len(c.cegly) == wynik0 - 1 and (2, 4) not in c.cegly and c.wynik == 1 and c.dy == 1,
+        f"cegła znika, punkt × etap, odbicie w pionie ({c.wynik}, dy {c.dy})")
+c.cegly = {(0, 0)}
+c.na_paletce, c.bx, c.by, c.dx, c.dy, c._licznik = False, 2, 3, -1, -1, 0
+poprzednia = tick(c)
+ruchy_pilki(c)
+sprawdz(c.etap == 2 and len(c.cegly) == len([z for w in G.UKLADY_CEGIEL[1] for z in w if z == "#"]) and c.na_paletce,
+        f"pusta plansza = następny etap, nowy układ (etap {c.etap}, {len(c.cegly)} cegieł)")
+c2 = G.utworz_gre("cegly", seed=2)
+do_gry(c2)
+c2.cegly = {(5, 0)}
+c2.na_paletce, c2.bx, c2.by, c2.dx, c2.dy, c2._licznik = False, 9, 3, 1, -1, 0
+poprzednia = tick(c2)
+przejscia = []
+for _ in range(12):
+    klatka = tick(c2)
+    przejscia.append((G.zmiany(poprzednia, klatka), c2.przejscie))
+    poprzednia = klatka
+sprawdz(any(p for _, p in przejscia) and all(z <= 79 for z, p in przejscia if not p)
+        and max(z for z, p in przejscia if p) > 10, f"tick nowego etapu ma przejscie, kolejne ≤ 79 ({przejscia[:4]})")
+c.etap = 3
+sprawdz(c.okres() == 1, "od 3. etapu piłka co tick (normalny)")
+
+c = G.utworz_gre("cegly", seed=2)
+do_gry(c)
+c.na_paletce, c.bx, c.by, c.dx, c.dy, c._licznik = False, 0, 17, -1, 1, 0
+c.px = 14
+ruchy_pilki(c, 3)
+sprawdz(c.zycia == 2 and c.na_paletce, f"piłka pod paletką zabiera życie ({c.zycia})")
+c.na_paletce, c.bx, c.by, c.dx, c.dy, c._licznik = False, 13, 18, 1, 1, 0
+ruchy_pilki(c)
+sprawdz(c.dy == -1 and c.dx == -1 and c.by == 17, f"odbicie od lewej połowy paletki – w lewo ({c.dx}, {c.by})")
+c.na_paletce, c.bx, c.by, c.dx, c.dy, c._licznik = False, 17, 18, -1, 1, 0  # wchodzi w pole 16 = prawa połowa
+ruchy_pilki(c)
+sprawdz(c.dy == -1 and c.dx == 1, f"odbicie od prawej połowy – w prawo ({c.dx})")
+c.zycia = 1
+c.na_paletce, c.bx, c.by, c.dx, c.dy, c._licznik = False, 0, 18, -1, 1, 0
+ruchy_pilki(c, 2)
+sprawdz(c.faza == "koniec", f"ostatnie życie stracone = koniec ({c.faza})")
+
+c = G.utworz_gre("cegly", {"poziom": "latwy"}, seed=2)
+do_gry(c)
+sprawdz(c.zycia == 5 and c.dl == 6 and c.okres() == 3, "łatwy: 5 żyć, paletka 6, piłka co 3 ticki")
+x0 = c.px
+stuknij(c, "lewo")
+tick(c)
+sprawdz(c.px == x0 - 1, f"krótkie stuknięcie przesuwa paletkę ({x0} → {c.px})")
+c.na_paletce, c.bx, c.by, c.dx, c.dy, c._licznik = False, 0, 1, -1, -1, 0  # róg: lewa ściana i wiersz 1
+c.cegly.clear()
+c.cegly.add((9, 4))
+ruchy_pilki(c)
+sprawdz((c.dx, c.dy, c.bx, c.by) == (1, 1, 1, 2), f"róg: odbicie od ściany i od wiersza 1 ({c.dx}, {c.dy}, {c.bx}, {c.by})")
+
+for poziom in ("normalny", "latwy"):
+    najwiecej, przejscia, partie = budzet("cegly", poziom)
+    sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
+            f"Cegły {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, {przejscia} przejść, {partie} partii")
+
 print()
 if BLEDY:
     print(f"BŁĘDY: {len(BLEDY)}")
