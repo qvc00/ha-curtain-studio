@@ -516,6 +516,22 @@ ULEPSZENIA: dict[str, tuple[int, float]] = {
     "tarcza": (120, 15.0),  # niebieski: jedno trafienie działa bez utraty życia
 }
 BOMBY_START, BOMBY_MAX = 3, 5
+# Silniejsi przeciwnicy (od fali): rząd formacji → rodzaj. Kształty i kolory własne; KSZTALTY_KOSMITOW zostaje
+# dla zwykłych (trzy kształty 3×2).
+RODZAJ_RZEDU = {0: ("pancerny", 3), 1: ("strzelec", 6), 2: ("nurek", 9)}  # rząd: (rodzaj, od fali)
+KSZTALT_PANCERNEGO = ("###", "###")
+KSZTALT_STRZELCA = (".#.", "###")
+KOLORY_RODZAJU = {"pancerny": 140, "strzelec": 45, "nurek": 30}
+KOLOR_PANCERNEGO_TRAFIONEGO = 165
+PUNKTY_RODZAJU = {"zwykly": 1, "pancerny": 2, "strzelec": 2, "nurek": 3}  # × numer fali
+KSZTALT_STATKU = ("###",)
+KSZTALT_BOSSA = (".#####.", "##.#.##", "#######", "#.#.#.#")
+CO_ILE_BOSS = 5  # fale 5, 10, 15… = boss zamiast formacji
+
+
+def wzor_x(wzor: tuple[tuple[int, ...], ...]) -> list[tuple[int, int]]:
+    """Pary (x, rząd) układu fali – szerokość formacji także w fali bossa (formacja pusta)."""
+    return [(x, w) for w, xs in enumerate(wzor) for x in xs]
 
 
 @zarejestruj
@@ -525,8 +541,13 @@ class Obrona(Gra):
     (jeden rząd na tick), na krawędzi schodzi o wiersz i zawraca. B rzuca bombę (wybuch 3×3), ze zestrzelonego
     kosmity czasem spada migające ulepszenie, które łapie się działem.
 
-    Formacja bywa pusta także w trakcie fali (ostatni kosmita od bomby albo lasera): ruch i strzały formacji tylko przy
-    `self.kosmici`, a koniec fali sprawdza jedno `_koniec_fali()` na końcu `krok()`."""
+    Od fali 3 górny rząd to pancerni (dwa trafienia), od 6 środkowy to strzelcy (szybki pocisk, gdy stoją nad działem),
+    od 9 dolny to nurkowie (co kilka sekund jeden wychodzi z formacji i leci na działo). Raz na falę przelatuje
+    statek bonusowy w wierszu 1, a fale 5, 10, 15… to boss z paskiem życia w wierszu 1.
+
+    Formacja bywa pusta także w trakcie fali (fala bossa, ostatni kosmita od bomby albo lasera, ostatni kosmita
+    zostaje nurkiem): ruch i strzały formacji tylko przy `self.kosmici`, a koniec fali sprawdza jedno
+    `_koniec_fali()` na końcu `krok()` (formacja, nurkowie i boss – wszyscy pokonani)."""
 
     id = "obrona"
     name = "Kosmiczne strzelanie"
@@ -544,6 +565,12 @@ class Obrona(Gra):
     LASER_TICKI = 2  # tyle świeci promień
     LASER_PRZERWA = 4  # następny promień najwcześniej po tylu tickach
     WYBUCH_TICKI = 2  # tyle świeci błysk bomby
+    STATEK, BOSS, PASEK = 100, 150, CZERWONY
+    PRZERWA_STRZELCA = (20, 30)  # ticki między szybkimi pociskami jednego strzelca: normalny, łatwy
+    NUREK_CO_S = (6.0, 9.0)
+    BOSS_ZYCIE = (20, 12)  # pierwszy boss; każdy następny +5
+    BOSS_RUCH = (3, 4)  # ticki na 1 px w bok
+    BOSS_SALWA = (12, 20)  # ticki między salwami
 
     def nowa_gra(self) -> None:
         self.zycia = 5 if self.latwy else 3
@@ -551,12 +578,22 @@ class Obrona(Gra):
         self.bomby = BOMBY_START
         self.ulepszenie: str | None = None
         self._ulepszenie_ticki = 0
+        self.kropla: tuple[int, int, str] | None = None  # (x, y, rodzaj ulepszenia); spada dalej w nowej fali
+        self._kropla_licznik = 0
         self._fala()
 
     def _fala(self) -> None:
         wzor = FALE[(self.etap - 1) % len(FALE)]
-        self.kosmici: list[tuple[int, int]] = [(x, w) for w, xs in enumerate(wzor) for x in xs]
-        szer = max(x for x, _ in self.kosmici) + 3
+        boss = self.etap % CO_ILE_BOSS == 0
+        self.kosmici: list[tuple[int, int]] = [] if boss else [(x, w) for w, xs in enumerate(wzor) for x in xs]
+        # Rodzaj i pozostałe trafienia po identyfikatorze kosmity (x, rząd).
+        self.rodzaj: dict[tuple[int, int], str] = {}
+        for k in self.kosmici:
+            r, od = RODZAJ_RZEDU[k[1]]
+            self.rodzaj[k] = r if self.etap >= od else "zwykly"
+        self.pancerz = {k: 2 for k, r in self.rodzaj.items() if r == "pancerny"}
+        self._przerwa_strzelca = {k: 0 for k, r in self.rodzaj.items() if r == "strzelec"}
+        szer = max(x for x, _ in wzor_x(wzor)) + 3
         self.fx = (WIDTH - szer) // 2
         self.fy = self.GORA_FORMACJI + min(self.etap - 1, 3)  # każda fala o wiersz niżej, najwyżej o 3
         self.rx = [0, 0, 0]
@@ -570,13 +607,25 @@ class Obrona(Gra):
         self.pociski: list[Pole] = []
         self.pociski_kosmitow: list[Pole] = []
         self.oslony: set[Pole] = {(x0 + i, y) for x0 in OSLONY_X for i in range(4) for y in (15, 16)}
-        # Rzeczy w locie nie przechodzą do następnej fali (nowa fala rysuje się naraz, z przejściem).
+        # Rzeczy w locie nie przechodzą do następnej fali (nowa fala rysuje się naraz, z przejściem); kropla
+        # ulepszenia spada dalej (boss zostawia ją na pewno).
         self.bomba: Pole | None = None
         self.wybuch: tuple[int, int, int] | None = None  # (x, y, ticki błysku)
-        self.kropla: tuple[int, int, str] | None = None  # (x, y, rodzaj ulepszenia)
-        self._kropla_licznik = 0
         self.laser: tuple[int, int] | None = None  # (kolumna, ticki świecenia)
         self._laser_przerwa = 0
+        self.szybkie_pociski: list[Pole] = []  # strzelców i bossa: 1 px na tick
+        self.nurkowie: list[list[int]] = []  # [x, y] lewego górnego piksela
+        self._nurek_licznik = 0
+        self.statek: list[int] | None = None  # [x, kierunek]
+        # Statek raz na falę (bez fali bossa), w losowym ticku 5–20 s od początku fali.
+        self._statek_za: int | None = None if boss else self.rng.randint(self._ticki(5.0), self._ticki(20.0))
+        self.boss_zycie: int | None = None
+        if boss:
+            p = 1 if self.latwy else 0
+            self.boss_max = self.BOSS_ZYCIE[p] + 5 * (self.etap // CO_ILE_BOSS - 1)
+            self.boss_zycie = self.boss_max
+            self.boss_x = (WIDTH - 7) // 2
+            self._boss_kier, self._boss_licznik, self._boss_salwa, self._boss_salwy = 1, 0, 0, 0
 
     # ----------------------------------------------------------- położenie
     def pozycja(self, kosmita: tuple[int, int]) -> Pole:
@@ -584,17 +633,42 @@ class Obrona(Gra):
         return self.fx + self.rx[w] + x, self.fy + self.ry[w] + 3 * w
 
     def ksztalt(self, kosmita: tuple[int, int]) -> tuple[str, ...]:
-        return KSZTALTY_KOSMITOW[kosmita[1]]
+        r = self.rodzaj.get(kosmita, "zwykly")
+        if r == "pancerny":
+            return KSZTALT_PANCERNEGO
+        if r == "strzelec":
+            return KSZTALT_STRZELCA
+        return KSZTALTY_KOSMITOW[kosmita[1]]  # zwykły i nurek (jak rząd 2)
 
     def kolor(self, kosmita: tuple[int, int]) -> int:
-        return KOLORY_KOSMITOW[kosmita[1]]
+        r = self.rodzaj.get(kosmita, "zwykly")
+        if r == "pancerny" and self.pancerz.get(kosmita, 2) < 2:
+            return KOLOR_PANCERNEGO_TRAFIONEGO
+        return KOLORY_RODZAJU.get(r, KOLORY_KOSMITOW[kosmita[1]])
 
-    def piksele(self, kosmita: tuple[int, int]):
-        x0, y0 = self.pozycja(kosmita)
-        for dy, wiersz in enumerate(self.ksztalt(kosmita)):
+    @staticmethod
+    def _rysunek(wiersze: tuple[str, ...], x0: int, y0: int):
+        for dy, wiersz in enumerate(wiersze):
             for dx, z in enumerate(wiersz):
                 if z == "#":
                     yield x0 + dx, y0 + dy
+
+    def piksele_nurka(self, n: list[int]):
+        return self._rysunek(KSZTALTY_KOSMITOW[2], n[0], n[1])
+
+    def piksele_statku(self):
+        if self.statek is None:
+            return iter(())
+        return self._rysunek(KSZTALT_STATKU, self.statek[0], 1)
+
+    def piksele_bossa(self):
+        if self.boss_zycie is None:
+            return iter(())
+        return self._rysunek(KSZTALT_BOSSA, self.boss_x, 3)
+
+    def piksele(self, kosmita: tuple[int, int]):
+        x0, y0 = self.pozycja(kosmita)
+        return self._rysunek(self.ksztalt(kosmita), x0, y0)
 
     def kosmita_na(self, x: int, y: int) -> tuple[int, int] | None:
         for k in self.kosmici:
@@ -611,8 +685,8 @@ class Obrona(Gra):
         return {"podwojny": 2, "szybki": 3}.get(self.ulepszenie or "", 1)
 
     def _zostali(self) -> bool:
-        """Fala trwa (ktoś jeszcze jest do zestrzelenia)."""
-        return bool(self.kosmici)
+        """Fala trwa (ktoś jeszcze jest do zestrzelenia: formacja, nurkowie, boss)."""
+        return bool(self.kosmici or self.nurkowie or self.boss_zycie is not None)
 
     # ------------------------------------------------------------------ tick
     def krok(self, zbocza: list[str]) -> None:
@@ -625,6 +699,9 @@ class Obrona(Gra):
             self._ruch_formacji()
         if self.faza != "gra":
             return
+        if self.boss_zycie is not None:
+            self._ruch_bossa()
+        self._ruch_statku()
         self._ruch_bomby()
         if "a" in zbocza:
             self._strzal_gracza()
@@ -636,10 +713,15 @@ class Obrona(Gra):
         self._ruch_kropli()
         self._strzaly_kosmitow()
         if self.faza == "gra":
+            self._strzaly_strzelcow()
+        if self.faza == "gra":
+            self._ruch_nurkow()
+        if self.faza == "gra":
             self._koniec_fali()
 
     def _koniec_fali(self) -> None:
-        """Jedyne miejsce końca fali: po wszystkich trafieniach ticku (pocisk, bomba, laser)."""
+        """Jedyne miejsce końca fali: po wszystkich trafieniach ticku (pocisk, bomba, laser, nurek za planszą,
+        pokonany boss)."""
         if not self._zostali():
             self.etap += 1
             self.przejscie = True  # nowa fala rysuje się naraz
@@ -659,6 +741,9 @@ class Obrona(Gra):
         if self.wybuch is not None:
             x, y, n = self.wybuch
             self.wybuch = (x, y, n - 1) if n > 1 else None
+        for k, n in self._przerwa_strzelca.items():
+            if n:
+                self._przerwa_strzelca[k] = n - 1
 
     def _ruch_formacji(self) -> None:
         self._licznik += 1
@@ -717,26 +802,68 @@ class Obrona(Gra):
         if (x, y) in self.oslony:
             self.oslony.discard((x, y))  # osłona kruszy się od dołu
             return True
+        return self._traf_w(x, y, 1)
+
+    def _traf_w(self, x: int, y: int, sila: int) -> bool:
+        """Trafienie tego, co jest w pikselu (x, y): kosmita, nurek, statek, boss. True = coś trafione."""
         k = self.kosmita_na(x, y)
         if k is not None:
-            self._traf(k)
+            self._traf(k, sila)
+            return True
+        for n in self.nurkowie:
+            if (x, y) in set(self.piksele_nurka(n)):
+                self._zabij_nurka(n)
+                return True
+        if (x, y) in set(self.piksele_statku()):
+            self._zestrzel_statek()
+            return True
+        if (x, y) in set(self.piksele_bossa()):
+            self._traf_bossa(sila)
             return True
         return False
 
     def _traf(self, k: tuple[int, int], sila: int = 1) -> None:
-        """Trafienie kosmity formacji (pocisk, laser: 1; bomba zabija od razu)."""
+        """Trafienie kosmity formacji: pancerny traci jedno trafienie, reszta ginie (bomba zabija od razu – `_zabij`)."""
+        if k in self.pancerz and self.pancerz[k] > 1:
+            self.pancerz[k] -= 1
+            return
         self._zabij(k)
 
     def _zabij(self, k: tuple[int, int]) -> None:
         x0, y0 = self.pozycja(k)
         self.kosmici.remove(k)
+        r = self.rodzaj.pop(k, "zwykly")
+        self.pancerz.pop(k, None)
+        self._przerwa_strzelca.pop(k, None)
         self._zabici += 1
-        self.wynik += self.etap
+        self.wynik += PUNKTY_RODZAJU[r] * self.etap
         self._kropla_z(x0 + 1, y0 + 1)
+
+    def _zabij_nurka(self, n: list[int]) -> None:
+        self.nurkowie.remove(n)
+        self.wynik += PUNKTY_RODZAJU["nurek"] * self.etap
+        self._kropla_z(n[0] + 1, n[1] + 1)
+
+    def _zestrzel_statek(self) -> None:
+        self.statek = None
+        self.wynik += 5 * self.etap
+
+    def _traf_bossa(self, sila: int) -> None:
+        if self.boss_zycie is None:
+            return
+        self.boss_zycie -= sila
+        if self.boss_zycie > 0:
+            return
+        x, y = self.boss_x + 3, 4
+        self.boss_zycie = None  # następna fala w _koniec_fali()
+        self.wynik += 20 * self.etap
+        self.bomby = min(BOMBY_MAX, self.bomby + 1)
+        self.kropla = None
+        self._kropla_z(x, y, na_pewno=True)
 
     def _kropla_z(self, x: int, y: int, na_pewno: bool = False) -> None:
         """Czasem spada ulepszenie (najwyżej jedna kropla naraz, nie przy końcu fali)."""
-        if self.kropla is not None or not self._zostali():
+        if not na_pewno and (self.kropla is not None or not self._zostali()):
             return
         if na_pewno or self.rng.random() < self.SZANSA_ULEPSZENIA:
             self.kropla = (x, y, self.rng.choice(list(ULEPSZENIA)))
@@ -750,6 +877,12 @@ class Obrona(Gra):
         for k in [k for k in self.kosmici if any(px == x for px, _ in self.piksele(k))]:
             if k in self.kosmici:
                 self._traf(k)
+        for n in [n for n in self.nurkowie if any(px == x for px, _ in self.piksele_nurka(n))]:
+            self._zabij_nurka(n)
+        if any(px == x for px, _ in self.piksele_statku()):
+            self._zestrzel_statek()
+        if any(px == x for px, _ in self.piksele_bossa()):
+            self._traf_bossa(2)
 
     def _ruch_bomby(self) -> None:
         if self.bomba is None:
@@ -761,7 +894,8 @@ class Obrona(Gra):
             self._wybuch(x, y)
 
     def _bomba_trafia(self, x: int, y: int) -> bool:
-        return self.kosmita_na(x, y) is not None
+        return (self.kosmita_na(x, y) is not None or any((x, y) in set(self.piksele_nurka(n)) for n in self.nurkowie)
+                or (x, y) in set(self.piksele_statku()) or (x, y) in set(self.piksele_bossa()))
 
     def _wybuch(self, x: int, y: int) -> None:
         """Kwadrat 3×3: giną kosmici z pikselem w środku, znikają pociski kosmitów; osłony zostają."""
@@ -770,8 +904,15 @@ class Obrona(Gra):
         kwadrat = {(x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
         for k in [k for k in self.kosmici if kwadrat & set(self.piksele(k))]:
             if k in self.kosmici:
-                self._zabij(k)
+                self._zabij(k)  # pancerny też od razu
+        for n in [n for n in self.nurkowie if kwadrat & set(self.piksele_nurka(n))]:
+            self._zabij_nurka(n)
+        if kwadrat & set(self.piksele_statku()):
+            self._zestrzel_statek()
+        if kwadrat & set(self.piksele_bossa()):
+            self._traf_bossa(5)
         self.pociski_kosmitow = [p for p in self.pociski_kosmitow if p not in kwadrat]
+        self.szybkie_pociski = [p for p in self.szybkie_pociski if p not in kwadrat]
 
     # ------------------------------------------------------------ ulepszenia
     def _ruch_kropli(self) -> None:
@@ -798,10 +939,14 @@ class Obrona(Gra):
             najnizsi = [k for k in self.kosmici if not any(o[0] == k[0] and o[1] > k[1] for o in self.kosmici)]
             x0, y0 = self.pozycja(self.rng.choice(najnizsi))
             self.pociski_kosmitow.append((x0 + 1, y0 + 2))
-        if self.t % 2:
-            return
+        self.szybkie_pociski = self._w_dol(self.szybkie_pociski)  # 1 px na tick
+        if self.faza == "gra" and self.t % 2 == 0:
+            self.pociski_kosmitow = self._w_dol(self.pociski_kosmitow)  # 1 px co 2 ticki
+
+    def _w_dol(self, pociski: list[Pole]) -> list[Pole]:
+        """Pociski kosmitów o piksel w dół: kruszą osłony od góry, trafiają działo (tarcza chroni raz)."""
         nowe = []
-        for x, y in self.pociski_kosmitow:
+        for x, y in pociski:
             y += 1
             if (x, y) in self.oslony:
                 self.oslony.discard((x, y))  # i od góry
@@ -810,10 +955,82 @@ class Obrona(Gra):
                 if self._tarcza():
                     continue
                 self._trafione_dzialo()
-                return
+                return []
             if y < HEIGHT:
                 nowe.append((x, y))
-        self.pociski_kosmitow = nowe
+        return nowe
+
+    def _strzaly_strzelcow(self) -> None:
+        """Strzelec, którego środek stoi ±1 nad środkiem działa, wypuszcza szybki pocisk (przerwa na strzelca)."""
+        srodek = self.cx + 1
+        for k in self.kosmici:
+            if k not in self._przerwa_strzelca or self._przerwa_strzelca[k]:
+                continue
+            x0, y0 = self.pozycja(k)
+            if abs(x0 + 1 - srodek) <= 1:
+                self.szybkie_pociski.append((x0 + 1, y0 + 2))
+                self._przerwa_strzelca[k] = self.PRZERWA_STRZELCA[1 if self.latwy else 0]
+
+    # ---------------------------------------------------- nurkowie, statek, boss
+    def _ruch_nurkow(self) -> None:
+        if self.etap >= RODZAJ_RZEDU[2][1]:
+            self._nurek_licznik += 1
+            if self._nurek_licznik >= self._ticki(self.NUREK_CO_S[1 if self.latwy else 0]):
+                kandydaci = [k for k in self.kosmici if self.rodzaj.get(k) == "nurek"]
+                if kandydaci:
+                    self._nurek_licznik = 0
+                    k = self.rng.choice(kandydaci)
+                    x0, y0 = self.pozycja(k)
+                    self.kosmici.remove(k)  # wychodzi z formacji (bez liczenia do _zabici)
+                    self.rodzaj.pop(k, None)
+                    self.nurkowie.append([x0, y0])
+        if self.t % 2:
+            return
+        for n in list(self.nurkowie):  # 1 px w dół i 1 px w bok do działa co 2 ticki
+            n[1] += 1
+            n[0] += (self.cx > n[0]) - (self.cx < n[0])
+            piksele = set(self.piksele_nurka(n))
+            self.oslony -= piksele  # niszczy osłony, w które wejdzie
+            if any(y == HEIGHT - 1 and self.cx <= x < self.cx + 3 for x, y in piksele):
+                self.nurkowie.remove(n)
+                if not self._tarcza():
+                    self._trafione_dzialo()
+                    if self.faza != "gra":
+                        return
+            elif n[1] > HEIGHT - 1:
+                self.nurkowie.remove(n)  # za planszą: bez punktów
+
+    def _ruch_statku(self) -> None:
+        if self._statek_za is not None:
+            self._statek_za -= 1
+            wolne = not any(y <= 2 for k in self.kosmici for _, y in self.piksele(k))
+            if self._statek_za <= 0 and wolne:
+                self._statek_za = None
+                kier = self.rng.choice((-1, 1))
+                self.statek = [0 if kier > 0 else WIDTH - 3, kier]
+            return
+        if self.statek is None or self.t % 2:
+            return
+        self.statek[0] += self.statek[1]
+        if self.statek[0] > WIDTH - 1 or self.statek[0] < -2:
+            self.statek = None
+
+    def _ruch_bossa(self) -> None:
+        p = 1 if self.latwy else 0
+        self._boss_licznik += 1
+        if self._boss_licznik >= self.BOSS_RUCH[p]:
+            self._boss_licznik = 0
+            if not 0 <= self.boss_x + self._boss_kier <= WIDTH - 7:
+                self._boss_kier = -self._boss_kier
+            self.boss_x += self._boss_kier
+        self._boss_salwa += 1
+        if self._boss_salwa >= self.BOSS_SALWA[p]:
+            self._boss_salwa = 0
+            self._boss_salwy += 1
+            self.pociski_kosmitow += [(self.boss_x + 1, 7), (self.boss_x + 5, 7)]
+            if self._boss_salwy % 3 == 0:
+                x = min(max(self.cx + 1, self.boss_x), self.boss_x + 6)
+                self.szybkie_pociski.append((x, 7))
 
     def _tarcza(self) -> bool:
         """Trafienie działa z tarczą: tarcza znika, życie zostaje."""
@@ -825,6 +1042,7 @@ class Obrona(Gra):
     def _trafione_dzialo(self) -> None:
         self.zycia -= 1
         self.pociski_kosmitow = []
+        self.szybkie_pociski = []
         self.pociski = []
         self.ulepszenie = None
         self.kropla = None
@@ -837,12 +1055,22 @@ class Obrona(Gra):
             put(frame, i * 2, 0, self.DZIALO)
         for i in range(min(self.bomby, BOMBY_MAX)):
             put(frame, WIDTH - 1 - i * 2, 0, self.BOMBA)
+        if self.boss_zycie is not None:  # wiersz 1: pasek życia bossa
+            for x in range(math.ceil(WIDTH * self.boss_zycie / self.boss_max)):
+                put(frame, x, 1, self.PASEK)
+            for x, y in self.piksele_bossa():
+                put(frame, x, y, self.BOSS)
         for x, y in self.oslony:
             put(frame, x, y, self.OSLONA)
         for k in self.kosmici:
             for x, y in self.piksele(k):
                 put(frame, x, y, self.kolor(k))
-        for x, y in self.pociski_kosmitow:
+        for n in self.nurkowie:
+            for x, y in self.piksele_nurka(n):
+                put(frame, x, y, KOLORY_RODZAJU["nurek"])
+        for x, y in self.piksele_statku():
+            put(frame, x, y, self.STATEK)
+        for x, y in self.pociski_kosmitow + self.szybkie_pociski:
             put(frame, x, y, self.POCISK_KOSMITY)
         for x, y in self.pociski:
             put(frame, x, y, self.POCISK)
@@ -868,7 +1096,10 @@ class Obrona(Gra):
         sekundy = None
         if self.ulepszenie is not None:
             sekundy = max(1, math.ceil(self._ulepszenie_ticki * self.interval - 1e-9))
-        return {"bomby": self.bomby, "ulepszenie": self.ulepszenie, "ulepszenie_s": sekundy}
+        boss = None
+        if self.boss_zycie is not None:
+            boss = math.ceil(100 * self.boss_zycie / self.boss_max)
+        return {"bomby": self.bomby, "ulepszenie": self.ulepszenie, "ulepszenie_s": sekundy, "boss": boss}
 
 
 # =================================================================== Pamięć kolorów

@@ -319,7 +319,7 @@ sprawdz(len({tuple(k) for k in klatki}) == 2, "ekran startowy miga (dwie różne
 
 # =================================================================== budżet zmian (wspólne dla gier)
 def budzet(gra_id: str, poziom: str, ticki: int = 3000, seed: int = 7, przyciski=None,
-           params=None) -> tuple[int, int, int]:
+           params=None, etap: int | None = None) -> tuple[int, int, int]:
     """Losowe wejście przez `ticki` ticków: (największa liczba zmian w fazie „gra” poza przejściem, ticki przejścia
     w grze, liczba skończonych partii). `params` – dodatkowe parametry gry (np. tryb); gra dwustronna dostaje też
     losowe naciśnięcia strony 2."""
@@ -327,6 +327,8 @@ def budzet(gra_id: str, poziom: str, ticki: int = 3000, seed: int = 7, przyciski
 
     rng = random.Random(seed)
     g = G.utworz_gre(gra_id, {"poziom": poziom, **(params or {})}, seed=seed)
+    if etap:
+        g.etap_startowy = etap  # każda partia od tego etapu (fali)
     przyciski = przyciski or [p for p in g.przyciski if p != "start"]
     poprzednia = g.next()
     najwiecej = przejscia = partie = 0
@@ -806,11 +808,198 @@ for jak in ("bomba", "laser"):
         print("   ", repr(err))
     sprawdz(ok and o.etap == 2 and len(o.kosmici) == 9, f"ostatni kosmita od: {jak} → bez wyjątku, fala 2 ({o.etap})")
 
-for poziom in ("normalny", "latwy"):
-    najwiecej, przejscia, partie = budzet("obrona", poziom)
-    sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
-            f"Kosmiczne strzelanie {poziom}: 3000 ticków losowo (z B) – max {najwiecej} zmian poza przejściem, "
-            f"{przejscia} przejść, {partie} partii")
+
+
+# --- Kosmiczne strzelanie, cz. 2: pancerni, strzelcy, nurkowie, statek, boss
+def fala(n: int, poziom: str = "normalny", seed: int = 5):
+    o = G.utworz_gre("obrona", {"poziom": poziom}, seed=seed)
+    o.etap_startowy = n
+    do_gry(o)
+    o._licznik = -1000
+    o._strzal = -10_000
+    o._statek_za = None
+    return o
+
+
+o = fala(1)
+sprawdz(set(o.rodzaj.values()) == {"zwykly"} and o.boss_zycie is None, "fala 1: sami zwykli, bez bossa")
+o = fala(3)
+pancerni = [k for k in o.kosmici if o.rodzaj[k] == "pancerny"]
+sprawdz(sorted(pancerni) == sorted(k for k in o.kosmici if k[1] == 0) and o.kolor(pancerni[0]) == 140
+        and o.ksztalt(pancerni[0]) == G.KSZTALT_PANCERNEGO and o.rodzaj[(0, 1)] == "zwykly",
+        "fala 3: górny rząd to pancerni (kształt ###/###, kolor 140), reszta zwykła")
+k = pancerni[0]
+o._traf(k)
+sprawdz(k in o.kosmici and o.kolor(k) == 165 and o.wynik == 0, "pancerny po 1. trafieniu żyje, kolor 165")
+o._traf(k)
+sprawdz(k not in o.kosmici and o.wynik == 2 * 3, f"…po 2. ginie, 2 × fala punktów ({o.wynik})")
+o._wybuch(*o.pozycja(pancerni[1]))
+sprawdz(pancerni[1] not in o.kosmici, "bomba zabija pancernego od razu")
+o = fala(3)
+o.ulepszenie, o._ulepszenie_ticki = "laser", 1000
+o.cx = o.fx
+stuknij(o, "a")
+tick(o)
+sprawdz((0, 0) in o.kosmici and o.pancerz[(0, 0)] == 1 and (0, 1) not in o.kosmici, "laser zabiera pancernemu 1 trafienie")
+
+o = fala(6)
+strzelcy = [k for k in o.kosmici if o.rodzaj[k] == "strzelec"]
+sprawdz(sorted(strzelcy) == sorted(k for k in o.kosmici if k[1] == 1) and o.kolor(strzelcy[0]) == 45
+        and o.rodzaj[(0, 0)] == "pancerny", "fala 6: środkowy rząd to strzelcy (kolor 45), pancerni zostają")
+k = strzelcy[0]
+x0, y0 = o.pozycja(k)
+o.cx = x0  # środek działa pod środkiem strzelca
+tick(o)
+sprawdz(len(o.szybkie_pociski) == 1 and o.szybkie_pociski[0][0] == x0 + 1, f"strzelec nad działem: szybki pocisk ({o.szybkie_pociski})")
+y1 = o.szybkie_pociski[0][1]
+tick(o)
+sprawdz(o.szybkie_pociski and o.szybkie_pociski[0][1] == y1 + 1 and len(o.szybkie_pociski) == 1,
+        "szybki pocisk 1 px na tick, strzelec czeka na przerwę")
+o.oslony = set()
+zycia = o.zycia
+tick(o, 30)
+sprawdz(o.zycia < zycia, "szybki pocisk trafia działo")
+
+o = fala(9)
+nurkowie_f = [k for k in o.kosmici if o.rodzaj[k] == "nurek"]
+sprawdz(sorted(nurkowie_f) == sorted(k for k in o.kosmici if k[1] == 2) and o.kolor(nurkowie_f[0]) == 30,
+        "fala 9: dolny rząd to nurkowie")
+o._nurek_licznik = 10_000
+o.oslony = set()
+tick(o)
+sprawdz(len(o.nurkowie) == 1 and len(o.kosmici) == 11 and o._zabici == 0, "nurek wychodzi z formacji (bez liczenia do zabitych)")
+n = o.nurkowie[0]
+y_n, wynik0 = n[1], o.wynik
+tick(o, 4)
+sprawdz(o.nurkowie and o.nurkowie[0][1] == y_n + 2, "nurek: 1 px w dół co 2 ticki")
+o._zabij_nurka(o.nurkowie[0])
+sprawdz(o.wynik == wynik0 + 3 * 9 and not o.nurkowie, f"zestrzelony nurek: 3 × fala ({o.wynik - wynik0})")
+o.nurkowie = [[o.cx, 17]]
+zycia = o.zycia
+o.t = 0
+tick(o, 3)
+sprawdz(o.zycia == zycia - 1 and not o.nurkowie, "nurek dotyka działa = trafienie działa")
+o.ulepszenie, o._ulepszenie_ticki = "tarcza", 1000
+o.nurkowie = [[o.cx, 17]]
+o.t = 0
+tick(o, 3)
+sprawdz(o.zycia == zycia - 1 and o.ulepszenie is None, "…z tarczą bez utraty życia")
+o.nurkowie = [[0, 17]]
+o.cx = 15
+o.oslony = {(1, 18), (2, 19)}  # nurek wchodzi w nie w następnym kroku (w dół i w bok do działa)
+tick(o, 8)
+sprawdz(not o.nurkowie and o.wynik == wynik0 + 27 and not o.oslony,
+        "nurek niszczy osłony po drodze, za wierszem 19 znika bez punktów")
+
+o = fala(9)
+o.kosmici = [(4, 2)]
+o._nurek_licznik = 10_000
+o.cx = 17
+o.oslony = set()
+try:
+    etapy = []
+    for _ in range(200):
+        tick(o)
+        etapy.append(o.etap)
+    ok = True
+except Exception as err:  # noqa: BLE001
+    ok = False
+    print("   ", repr(err))
+wyszedl = etapy.index(10) if 10 in etapy else None
+sprawdz(ok and wyszedl is not None and wyszedl > 5, f"ostatni kosmita jako nurek: bez wyjątku, fala 10 dopiero, gdy nurek "
+        f"wyjdzie za planszę (tick {wyszedl})")
+o = fala(9)
+o.kosmici = [(4, 2)]
+o._nurek_licznik = 10_000
+o.cx = 17
+tick(o)
+sprawdz(o.nurkowie and not o.kosmici and o.etap == 9, "formacja pusta, nurek leci – fala trwa")
+o._zabij_nurka(o.nurkowie[0])
+tick(o)
+sprawdz(o.etap == 10, "zestrzelony ostatni nurek = następna fala (boss)")
+
+o = fala(2)
+o.kosmici = [k for k in o.kosmici if k[1] == 2]  # wiersze 1–2 wolne
+o._statek_za = 1
+tick(o)
+sprawdz(o.statek is not None and o._statek_za is None, f"statek bonusowy rusza, gdy wiersze 1–2 są wolne ({o.statek})")
+frame = tick(o)
+sprawdz(sum(1 for x in range(20) if frame[20 + x] == 100) == 3, "statek: 3 px w wierszu 1, kolor 100")
+x_s = o.statek[0]
+wynik0 = o.wynik
+o.pociski = [(x_s + 1, 2)]
+tick(o)
+sprawdz(o.statek is None and o.wynik == wynik0 + 5 * 2, f"trafiony statek: 5 × fala ({o.wynik - wynik0})")
+o = G.utworz_gre("obrona", seed=3)
+o.etap_startowy = 4
+do_gry(o)
+o._licznik = -10_000
+o._strzal = -10_000
+o.cx = 0
+loty = 0
+for _ in range(400):
+    przed = o.statek
+    tick(o)
+    loty += przed is None and o.statek is not None
+sprawdz(loty == 1, f"statek raz na falę ({loty})")
+
+o = fala(5)
+sprawdz(not o.kosmici and o.boss_zycie == 20 and o._statek_za is None and o.stan()["boss"] == 100,
+        "fala 5: boss bez formacji i bez statku, życie 20, stan boss 100 %")
+frame = tick(o)
+sprawdz(sum(1 for x in range(20) if frame[20 + x] == 0) == 20 and sum(1 for v in frame if v == 150) == 21,
+        "pasek życia bossa w wierszu 1, boss 21 px w kolorze 150")
+o._traf_bossa(10)
+frame = tick(o)
+sprawdz(sum(1 for x in range(20) if frame[20 + x] == 0) == 10 and o.stan()["boss"] == 50, "pasek maleje z życiem")
+o.bomby = 2
+o._traf_bossa(10)
+tick(o)
+sprawdz(o.etap == 6 and o.bomby == 3 and o.boss_zycie is None and o.wynik == 100 and o.kropla is not None,
+        f"pokonany boss: 20 × fala, +1 bomba, kropla na pewno, fala 6 ({o.etap}, {o.bomby}, {o.wynik})")
+o = fala(10, "latwy")
+sprawdz(o.boss_zycie == 17, f"łatwy: drugi boss 12 + 5 ({o.boss_zycie})")
+o = fala(5)
+o._licznik = 0
+o._strzal = 0
+try:
+    for _ in range(500):
+        tick(o)
+        if o.faza != "gra":
+            stuknij(o, "start")
+    ok = True
+except Exception as err:  # noqa: BLE001
+    ok = False
+    print("   ", repr(err))
+sprawdz(ok, "fala bossa: 500 ticków bez wyjątku")
+o = fala(5)
+x0 = o.boss_x
+tick(o, 6)
+sprawdz(o.boss_x != x0 and 3 <= min(y for _, y in o.piksele_bossa()), "boss chodzi w bok i nie schodzi")
+o._boss_salwa = 100
+tick(o)
+sprawdz(len(o.pociski_kosmitow) == 2, f"salwa bossa: 2 pociski ({o.pociski_kosmitow})")
+o.ulepszenie, o._ulepszenie_ticki = "laser", 1000
+o.cx = o.boss_x
+zycie = o.boss_zycie
+stuknij(o, "a")
+tick(o)
+sprawdz(o.boss_zycie == zycie - 2, "laser zabiera bossowi 2")
+o.ulepszenie = None
+o.pociski = [(o.boss_x + 3, 8)]
+zycie = o.boss_zycie
+tick(o)
+sprawdz(o.boss_zycie == zycie - 1, "pocisk zabiera bossowi 1")
+zycie = o.boss_zycie
+o._wybuch(o.boss_x + 3, 6)
+sprawdz(o.boss_zycie == zycie - 5, "bomba zabiera bossowi 5")
+
+for etap in (1, 3, 5, 6, 9):
+    for poziom in ("normalny", "latwy"):
+        najwiecej, przejscia, partie = budzet("obrona", poziom, etap=etap)
+        sprawdz(najwiecej <= G.LIMIT_ZMIAN and (partie >= 1 or etap == 5),
+                f"Kosmiczne strzelanie fala {etap} {poziom}: 3000 ticków losowo (z B) – max {najwiecej} zmian poza "
+                f"przejściem, {przejscia} przejść, {partie} partii")
 
 
 # =================================================================== Pamięć kolorów
