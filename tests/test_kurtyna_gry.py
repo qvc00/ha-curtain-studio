@@ -930,6 +930,59 @@ wynik0 = o.wynik
 o.pociski = [(x_s + 1, 2)]
 tick(o)
 sprawdz(o.statek is None and o.wynik == wynik0 + 5 * 2, f"trafiony statek: 5 × fala ({o.wynik - wynik0})")
+
+# poprawki z przeglądu (dk.8): zderzenie nurka co tick, bomba w locie wraca przy końcu fali; luki w testach
+for parzysty in (0, 1):
+    o = fala(9)
+    o._nurek_licznik = -10_000
+    o.oslony = set()
+    o.cx = 10
+    o.nurkowie = [[10, 18]]  # dolny wiersz nurka w wierszu 19, nad działem
+    o.t = parzysty
+    zycia = o.zycia
+    tick(o)
+    sprawdz(o.zycia == zycia - 1 and not o.nurkowie, f"nurek nad działem trafia w każdym ticku (t {parzysty})")
+o = fala(2)
+o.bomba, o.bomby = (5, 15), 2  # bomba w locie, licznik już zmniejszony
+for k in list(o.kosmici):
+    o._zabij(k)
+tick(o)
+sprawdz(o.etap == 3 and o.bomba is None and o.bomby == 3, f"bomba w locie wraca do zapasu przy końcu fali ({o.bomby})")
+o = fala(4)
+o.bomba, o.bomby = (5, 15), G.BOMBY_MAX
+for k in list(o.kosmici):
+    o._zabij(k)
+tick(o)
+sprawdz(o.bomby == G.BOMBY_MAX, f"…najwyżej {G.BOMBY_MAX} ({o.bomby})")
+o = fala(9)
+o._nurek_licznik = -10_000
+o.oslony = set()
+o.cx = 4
+o.nurkowie = [[4, 8]]
+dx_n, dy_n = max(((dx, dy) for dy, w in enumerate(G.KSZTALTY_KOSMITOW[2]) for dx, z in enumerate(w) if z == "#"),
+                 key=lambda p: p[1])
+o.pociski = [(4 + dx_n, 8 + dy_n + 1)]
+wynik0 = o.wynik
+tick(o)
+sprawdz(not o.nurkowie and not o.pociski and o.wynik == wynik0 + 27, f"pocisk gracza zestrzeliwuje nurka ({o.wynik - wynik0})")
+for bron in ("laser", "bomba"):
+    o = fala(2)
+    o.kosmici = []
+    o.statek = [6, 1]
+    wynik0 = o.wynik
+    if bron == "laser":
+        o.cx = 6  # promień w kolumnie cx + 1 = środek statku
+        o._strzal_lasera()
+    else:
+        o._wybuch(7, 2)
+    sprawdz(o.statek is None and o.wynik == wynik0 + 10, f"statek zestrzelony: {bron} ({o.wynik - wynik0})")
+o = fala(2)
+o.oslony = set()
+o.ulepszenie, o._ulepszenie_ticki = "tarcza", 1000
+o.szybkie_pociski = [(o.cx + 1, 18)]
+zycia = o.zycia
+tick(o)
+sprawdz(o.zycia == zycia and o.ulepszenie is None and not o.szybkie_pociski, "tarcza chroni przed szybkim pociskiem")
 o = G.utworz_gre("obrona", seed=3)
 o.etap_startowy = 4
 do_gry(o)
@@ -1130,6 +1183,14 @@ g.py[1] = 8
 pilka(g, 1, 9, -1, 0, v=0.99, ax=0.5)
 tick(g)
 sprawdz(g.v == P.VMAX[0], f"prędkość nie przekracza VMAX ({g.v})")
+# odbicie od prawej paletki (we dwoje – komputer nie rusza paletki): lustrzanie do lewej
+for y, nach_oczek in ((8, -2), (9, -1), (10, 1), (11, 2)):
+    g = paletki("dwoje")
+    g.py[2] = 8
+    pilka(g, 18, y, 1, 0, v=0.6, ax=0.5)
+    tick(g)
+    sprawdz(g.kx == -1 and g.bx == 17 and g.nach == nach_oczek and abs(g.v - 0.63) < 1e-9,
+            f"odbicie od prawej paletki pikselem {y - 8}: nach {g.nach} (oczek. {nach_oczek}), bx {g.bx}")
 g = paletki(poziom="latwy")
 sprawdz(g.dl == 5 and P.VMAX[1] == 0.8, "łatwy: paletka 5, VMAX 0,8")
 g.py[1] = 8

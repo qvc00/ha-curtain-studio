@@ -580,6 +580,7 @@ class Obrona(Gra):
         self._ulepszenie_ticki = 0
         self.kropla: tuple[int, int, str] | None = None  # (x, y, rodzaj ulepszenia); spada dalej w nowej fali
         self._kropla_licznik = 0
+        self.bomba: Pole | None = None
         self._fala()
 
     def _fala(self) -> None:
@@ -608,8 +609,11 @@ class Obrona(Gra):
         self.pociski_kosmitow: list[Pole] = []
         self.oslony: set[Pole] = {(x0 + i, y) for x0 in OSLONY_X for i in range(4) for y in (15, 16)}
         # Rzeczy w locie nie przechodzą do następnej fali (nowa fala rysuje się naraz, z przejściem); kropla
-        # ulepszenia spada dalej (boss zostawia ją na pewno).
-        self.bomba: Pole | None = None
+        # ulepszenia spada dalej (boss zostawia ją na pewno). Bomba w locie wraca do zapasu (licznik zmniejszył
+        # się przy rzucie, a wybuchu już nie będzie).
+        if self.bomba is not None:
+            self.bomby = min(BOMBY_MAX, self.bomby + 1)
+        self.bomba = None
         self.wybuch: tuple[int, int, int] | None = None  # (x, y, ticki błysku)
         self.laser: tuple[int, int] | None = None  # (kolumna, ticki świecenia)
         self._laser_przerwa = 0
@@ -984,13 +988,14 @@ class Obrona(Gra):
                     self.kosmici.remove(k)  # wychodzi z formacji (bez liczenia do _zabici)
                     self.rodzaj.pop(k, None)
                     self.nurkowie.append([x0, y0])
-        if self.t % 2:
-            return
-        for n in list(self.nurkowie):  # 1 px w dół i 1 px w bok do działa co 2 ticki
-            n[1] += 1
-            n[0] += (self.cx > n[0]) - (self.cx < n[0])
-            piksele = set(self.piksele_nurka(n))
-            self.oslony -= piksele  # niszczy osłony, w które wejdzie
+        if not self.t % 2:
+            for n in self.nurkowie:  # 1 px w dół i 1 px w bok do działa co 2 ticki
+                n[1] += 1
+                n[0] += (self.cx > n[0]) - (self.cx < n[0])
+                self.oslony -= set(self.piksele_nurka(n))  # niszczy osłony, w które wejdzie
+        # Zderzenie co tick: działo może wjechać pod nurka w ticku, w którym nurek stoi.
+        for n in list(self.nurkowie):
+            piksele = self.piksele_nurka(n)
             if any(y == HEIGHT - 1 and self.cx <= x < self.cx + 3 for x, y in piksele):
                 self.nurkowie.remove(n)
                 if not self._tarcza():
