@@ -42,13 +42,14 @@ author – see `LICENSE`), based on upstream v2.3.0. Version `2.3.0+dk.N`. Chang
   fire, laser, shield), armoured, sniper and diving aliens in later waves, a bonus ship once a wave and a boss every
   5 waves; the console bar shows bombs, the power-up with seconds left and the boss's health.
   2.3.0+dk.9: **two pads on one device** – in a two-player game the first connected pad is the left paddle and the
-  second the right one; the side is kept per pad name on the device (Chrome gives a pad the lowest free slot, so
-  the slot changes when pads wake up in another order), "⇄ Zamień" in the console bar swaps them, and the bar shows
-  "Pady: ◀ <left> · <right> ▶" instead of "Moja paletka". Two pads of the same model share one name: then the slot
-  order counts and the swap lasts until the page reloads. In one-player games every pad steers (a button counts
-  as held while any pad holds it). One pad, the keyboard and the screen work as before; the top bar shows the pad
-  names, the full ids in the tooltip. Pad logic: `frontend/pady.js` (no DOM, tested in Node); the mock-up takes
-  `pady=1|2` (fake pads on the keyboard).
+  second the right one; the side is kept per pad name on the device (Chrome gives a pad the lowest free slot, so the
+  slot changes when pads wake up in another order), "⇄ Zamień" in the console bar swaps them, and the bar shows
+  "Pady: ◀ <left> · <right> ▶" instead of "Moja paletka"; when one of the two pads drops (sleep, Bluetooth) the other
+  keeps its paddle – the device's side follows it and "Moja paletka" comes back. Two pads of the same model share one
+  name: then the slot order counts and the swap lasts until the page reloads. In one-player games every pad steers (a
+  button counts as held while any pad holds it). One pad, the keyboard and the screen work as before; the top bar
+  shows the pad names, the full ids in the tooltip. Pad logic: `frontend/pady.js` (no DOM, tested in Node); the
+  mock-up takes `pady=1|2` (fake pads on the keyboard).
 - Tests without Home Assistant: `(for t in tests/test_*.py; do python3 "$t" || exit 1; done) && node tests/test_gry_pady.mjs`; image comparison old vs new:
   `python3 tools/zdjecie.py PHOTO…`.
 

@@ -6,11 +6,11 @@
 // Two-player games (Paletki "we dwoje"): each phone picks its side ("Moja paletka", kept on the device) and sends it
 // with every press; a game with modes (`tryby` from gra/lista) gets a "Tryb" row next to the level.
 // Two pads on one device (pady.js): the first is the left paddle, the second the right one; the side is kept per pad
-// name on the device, so it survives pads waking up in another order, and "⇄ Zamień" swaps them. One-player games:
-// every pad steers.
+// name on the device, so it survives pads waking up in another order, and "⇄ Zamień" swaps them; when one of the two
+// drops, the other keeps its paddle (the device's side follows it). One-player games: every pad steers.
 const V = new URL(import.meta.url).search;
 const { LedGrid, STYLE, esc, BLANK, WHITE, thumb } = await import(new URL(`./ui.js${V}`, import.meta.url).href);
-const { polaczonePady, nazwaPada, przyciskiPada, przypiszStrony, zamienStrony, Trzymane } =
+const { polaczonePady, nazwaPada, przyciskiPada, przypiszStrony, zamienStrony, stronaPozostalego, doPuszczenia, Trzymane } =
   await import(new URL(`./pady.js${V}`, import.meta.url).href);
 
 const KLUCZ_GRACZ = "curtain_studio.gry.gracz";
@@ -775,31 +775,43 @@ class CurtainStudioGry extends HTMLElement {
         this._padSprawdz();
         return;
       }
-      this._padyZmiana(lista);
-      for (const { index, pad } of lista) {
-        const zrodlo = `pad${index}`; // every slot is its own source with its own side
-        const teraz = przyciskiPada(pad);
-        const bylo = this._trzymane.przyciski(zrodlo);
-        for (const p of bylo) if (!teraz.has(p)) this._ustaw(zrodlo, p, false);
-        for (const p of teraz) if (!bylo.has(p)) this._ustaw(zrodlo, p, true);
+      try {
+        this._padyZmiana(lista);
+        for (const { index, pad } of lista) {
+          const zrodlo = `pad${index}`; // every slot is its own source with its own side
+          const teraz = przyciskiPada(pad);
+          const bylo = this._trzymane.przyciski(zrodlo);
+          for (const p of bylo) if (!teraz.has(p)) this._ustaw(zrodlo, p, false);
+          for (const p of teraz) if (!bylo.has(p)) this._ustaw(zrodlo, p, true);
+        }
+      } catch (e) {
+        // One bad frame must not stop reading the pads (held buttons would stay pressed on the curtain).
+        if (!this._padBlad) console.warn("curtain_studio gry: pad", e);
+        this._padBlad = true;
       }
       this._raf = requestAnimationFrame(krok);
     };
     this._raf = requestAnimationFrame(krok);
   }
-  /** Pads came, went or were swapped: new sides, labels, and the pads that lost their slot or side let go. */
+  /** Pads came, went or were swapped: new sides, labels, and the sources that lost their slot or side let go. */
   _padyZmiana(lista, wymus = false) {
     const klucz = lista.map((p) => `${p.index}:${p.id}`).join("|");
     if (!wymus && klucz === this._padyKlucz) return;
     this._padyKlucz = klucz;
-    const trzymane = this._trzymane.zrodla().filter((z) => /^pad\d$/.test(z));
-    const przed = new Map(trzymane.map((z) => [z, this._stronaZrodla(z)]));
+    const przed = new Map(this._trzymane.zrodla().map((z) => [z, this._stronaZrodla(z)]));
+    const bylo = this._przypisanie;
     const w = przypiszStrony(lista, this._pamiecPadow, this._zamiana);
     if (w) this._zapiszPady(w.pamiec);
     this._przypisanie = w ? w.strony : null;
+    // Two pads → one in a two-player game: the pad left keeps its paddle – this device's side follows it, as the
+    // "Moja paletka" switch (back in the bar) then shows.
+    const zostal = this.stan?.strony === 2 ? stronaPozostalego(lista, bylo) : 0;
+    if (zostal && zostal !== this.strona) {
+      this.strona = zostal;
+      zapisz(KLUCZ_STRONA, String(zostal));
+    }
     const sloty = new Set(lista.map((p) => `pad${p.index}`));
-    // The next frame presses again what is still held, on the new side.
-    this._puscWszystko(trzymane.filter((z) => !sloty.has(z) || this._stronaZrodla(z) !== przed.get(z)));
+    this._puscWszystko(doPuszczenia(przed, sloty, (z) => this._stronaZrodla(z)));
     this._padyEtykiety(lista);
     if (!this.$("konsola").hidden) this._odswiez();
   }

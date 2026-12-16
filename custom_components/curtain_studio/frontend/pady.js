@@ -4,6 +4,8 @@
 // the lowest free slot when it connects, so the slot changes when pads wake up in another order – the side follows
 // the pad's id kept in the memory; the first time the lower slot is the left side. Two pads of the same model share
 // one id: then only the slot order counts (and a swap flag that is not kept).
+// No imports here: the Node test loads this file as a data: URL (no package.json, so a plain .js import would be
+// CommonJS), and a relative import would not resolve there.
 
 export const PAD = { 12: "gora", 13: "dol", 14: "lewo", 15: "prawo", 0: "a", 1: "b", 9: "start" };
 
@@ -22,7 +24,7 @@ export function polaczonePady(lista) {
 export function nazwaPada(id) {
   const s = String(id || "");
   const i = s.lastIndexOf(" (");
-  return (i > 0 ? s.slice(0, i) : s).trim() || "Pad";
+  return (i >= 0 ? s.slice(0, i) : s).trim() || "Pad"; // a pad without a name: " (STANDARD GAMEPAD …)" → "Pad"
 }
 
 /** Buttons held on one pad (names from PAD) plus the left stick as directions. */
@@ -38,7 +40,8 @@ export function przyciskiPada(pad) {
 }
 
 /**
- * Sides of the first two pads (A = lowest slot, B = the next one; further pads get none).
+ * Sides of the first two pads (A = lowest slot, B = the next one; further pads get no side here – gry.js gives them
+ * the device's side, so a third pad steers along with A or B).
  * → null with fewer than two pads (a pad then steers the device's side), else { strony: { [index]: 1 | 2 }, pamiec }.
  * The returned memory is the same object when nothing had to be written.
  */
@@ -72,6 +75,26 @@ export function zamienStrony(pady, pamiec, zamiana) {
     pamiec: { ...teraz.pamiec, [A.id]: 3 - teraz.strony[A.index], [B.id]: 3 - teraz.strony[B.index] },
     zamiana,
   };
+}
+
+/**
+ * Two pads → one (the other fell asleep or lost Bluetooth): the side the pad left had, so it keeps its paddle;
+ * 0 when there is not exactly one pad or it had no side. `przed` = the assignment before ({ [index]: 1 | 2 } or null).
+ */
+export function stronaPozostalego(pady, przed) {
+  return pady?.length === 1 ? strona(przed?.[pady[0].index]) : 0;
+}
+
+/**
+ * Sources to let go of after the pads or the device's side changed: a pad whose slot is gone, and any source whose
+ * side is now different. `przed` = Map source → side before (sources holding something), `sloty` = Set of "pad<i>"
+ * still connected, `stronaPo(source)` = the side now. → source names. A pad still holding a button gets it pressed
+ * again on its new side in the next frame.
+ */
+export function doPuszczenia(przed, sloty, stronaPo) {
+  return [...przed]
+    .filter(([z, s]) => (/^pad\d$/.test(z) && !sloty.has(z)) || stronaPo(z) !== s)
+    .map(([z]) => z);
 }
 
 /**

@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 
 const zrodlo = readFileSync(new URL("../custom_components/curtain_studio/frontend/pady.js", import.meta.url), "utf8");
-const { PAD, polaczonePady, nazwaPada, przyciskiPada, przypiszStrony, zamienStrony, Trzymane } =
+const { PAD, polaczonePady, nazwaPada, przyciskiPada, przypiszStrony, zamienStrony, stronaPozostalego, doPuszczenia, Trzymane } =
   await import(`data:text/javascript;base64,${Buffer.from(zrodlo).toString("base64")}`);
 
 let bledy = 0;
@@ -38,6 +38,7 @@ sprawdz("id Xboxa ze STANDARD GAMEPAD", nazwaPada("Xbox Wireless Controller (STA
 sprawdz("id bez STANDARD GAMEPAD", nazwaPada("PG-9087 (Vendor: 1949 Product: 0402)"), "PG-9087");
 sprawdz("nazwa z nawiasem zostaje", nazwaPada("Pad (Bluetooth) (Vendor: 0001 Product: 0001)"), "Pad (Bluetooth)");
 sprawdz("pusty → Pad", nazwaPada(""), "Pad");
+sprawdz("pad bez nazwy → Pad", nazwaPada(" (STANDARD GAMEPAD Vendor: 0001 Product: 0001)"), "Pad");
 sprawdz("undefined → Pad", nazwaPada(undefined), "Pad");
 
 console.log("przyciskiPada");
@@ -87,6 +88,28 @@ z = zamienStrony(lista(pad(ID_A, 0), pad(ID_A, 1)), {}, true);
 sprawdz("to samo id drugi raz: zamiana wraca", z.zamiana, false);
 z = zamienStrony(lista(pad(ID_A, 0)), { [ID_A]: 1 }, false);
 sprawdz("1 pad: nic", z, { pamiec: { [ID_A]: 1 }, zamiana: false });
+
+console.log("stronaPozostalego");
+sprawdz("lewy pad zasnął: prawy (slot 1) zostaje przy 2", stronaPozostalego(lista(pad(ID_B, 1)), { 0: 1, 1: 2 }), 2);
+sprawdz("prawy zasnął: lewy (slot 0) zostaje przy 1", stronaPozostalego(lista(pad(ID_A, 0)), { 0: 1, 1: 2 }), 1);
+sprawdz("wcześniej bez przypisania → 0", stronaPozostalego(lista(pad(ID_A, 0)), null), 0);
+sprawdz("dwa pady → 0", stronaPozostalego(lista(pad(ID_A, 0), pad(ID_B, 1)), { 0: 1, 1: 2 }), 0);
+sprawdz("pad w slocie bez strony → 0", stronaPozostalego(lista(pad(ID_C, 2)), { 0: 1, 1: 2 }), 0);
+
+console.log("doPuszczenia");
+const strony = (m) => (zr) => m[zr];
+sprawdz("pad zasnął z wciśniętym przyciskiem → puszczony; drugi bez zmiany zostaje",
+  doPuszczenia(new Map([["pad0", 1], ["pad1", 2]]), new Set(["pad1"]), strony({ pad0: 1, pad1: 2 })), ["pad0"]);
+sprawdz("odwrócone sloty (obudzone w innej kolejności) → oba puszczone",
+  doPuszczenia(new Map([["pad0", 1], ["pad1", 2]]), new Set(["pad0", "pad1"]), strony({ pad0: 2, pad1: 1 })), ["pad0", "pad1"]);
+sprawdz("„⇄ Zamień” przy trzymaniu → puszczony pad, który zmienił stronę",
+  doPuszczenia(new Map([["pad1", 2]]), new Set(["pad0", "pad1"]), strony({ pad1: 1 })), ["pad1"]);
+sprawdz("klawiatura bez zmiany strony zostaje",
+  doPuszczenia(new Map([["klaw", 1], ["pad0", 1]]), new Set(["pad0"]), strony({ klaw: 1, pad0: 1 })), []);
+sprawdz("strona urządzenia poszła za pozostałym padem → klawiatura i ekran puszczone, pad zostaje",
+  doPuszczenia(new Map([["klaw", 1], ["ekran", 1], ["pad1", 2]]), new Set(["pad1"]), strony({ klaw: 2, ekran: 2, pad1: 2 })),
+  ["klaw", "ekran"]);
+sprawdz("nic nie trzymane → nic", doPuszczenia(new Map(), new Set(), strony({})), []);
 
 console.log("Trzymane");
 let t = new Trzymane();
