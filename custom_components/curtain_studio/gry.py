@@ -1,4 +1,4 @@
-"""Gry na kurtynie (qvc00 fork, 2.3.0+dk.8): grywalne gry 20×20 sterowane padem, panelem „Gry” albo klawiaturą.
+"""Gry na kurtynie (qvc00 fork, 2.3.0+dk.9): grywalne gry 20×20 sterowane padem, panelem „Gry” albo klawiaturą.
 
 Gra to efekt z wejściem od gracza: silnik (`player.py`) odpytuje ją co tick (`next()`), a naciśnięcia przekazuje
 przez `wcisnij()`. Gry mają osobny rejestr `GRY` (nie `EFFECTS`), więc nie trafiają na listę efektów światła, do
@@ -10,7 +10,8 @@ Zasady wspólne:
   oznaczonymi `przejscie` (nowy etap, nowa fala, miganie przy śmierci);
 - mechanika gatunku jest wolna, ale kształty, plansze, fale i nazwy są własne (żadnej kopii konkretnej gry);
 - naciśnięcie ma stronę (1 albo 2): strona 2 liczy się osobno tylko w grze dwustronnej (`strony = 2`, np. Paletki
-  we dwoje – każdy gra ze swojego telefonu); gra jednostronna każde naciśnięcie liczy jako stronę 1.
+  we dwoje – każdy gra ze swojego telefonu albo pada; dwa pady na jednym urządzeniu: pierwszy = lewa); gra
+  jednostronna każde naciśnięcie liczy jako stronę 1.
 
 Czysty moduł (bez Home Assistanta): ładują go testy i narzędzie podglądu GIF.
 """
@@ -1246,7 +1247,7 @@ class Paletki(Gra):
     name = "Paletki"
     icon = "mdi:table-tennis"
     description = ("Odbijaj piłkę paletką. Z komputerem: wygrany set to następny etap. We dwoje: każdy steruje ze "
-                   "swojego telefonu.")
+                   "swojego telefonu albo pada (dwa pady na jednym urządzeniu: pierwszy = lewa).")
     przyciski = ("gora", "dol", "start")
     params = Gra.params + [Param("tryb", "Tryb", "choice", "komputer", options=["komputer", "dwoje"])]
     LEWA, PRAWA, PILKA = NIEBIESKI, CZERWONY, WHITE
