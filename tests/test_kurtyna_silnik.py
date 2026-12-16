@@ -451,6 +451,90 @@ async def testy_gier(hass) -> None:
     P.async_dispatcher_send = stary_disp
 
 
+async def test_menu(hass) -> None:
+    """dk.10: menu na kurtynie – wybór włącza grę od razu (origin menu), `_przed_gra` sprzed menu zostaje i po końcu
+    gry wraca stan sprzed menu; B i bezczynność przywracają od razu; ostatnia gra do `przy_starcie` (bez menu);
+    poziom i tempo ostatniej tej gry albo normalny / 100; `przy_koncu` z fabryki silnika."""
+    E = P.CurtainEngine(hass, Lacze(), "menu 1")
+    starty: list = []
+    fabryka: list = []
+    E.przy_starcie = starty.append
+    E.przy_koncu_dla = lambda gra, poziom: (fabryka.append((gra, poziom)), (lambda w, g: False))[1]
+    await E.set_color(60, 100)
+    await E.menu({"gra": "kropka_tryb", "tryb": "dwoje", "poziom": "latwy", "tempo": 150})
+    sprawdz(E.gra is not None and E.gra.id == "menu" and E.status["origin"] == "menu" and starty == [],
+            f"menu: gra „menu”, origin menu, bez przy_starcie ({E.status['origin']}, {starty})")
+    sprawdz(E.gra.kafle[E.gra.kafel] == ("kropka_tryb", "dwoje"), "menu: zaznaczona ostatnia gra z trybem")
+    przed = dict(E._przed_gra or {})
+    sprawdz(przed.get("typ") == "color", f"menu: zapamiętany kolor sprzed menu ({przed})")
+    await wcisnij(E, "a")
+    sprawdz(await czekaj_az(lambda: E.gra is not None and E.gra.id == "kropka_tryb"), "menu: A włącza grę od razu")
+    g = E.gra
+    sprawdz(E.status["origin"] == "menu" and g.p["tryb"] == "dwoje" and g.p["poziom"] == "latwy" and g.p["tempo"] == "150",
+            f"gra z menu: origin menu, tryb kafla, poziom i tempo ostatniej ({E.status['origin']}, {g.p})")
+    sprawdz(E._przed_gra == przed, f"gra z menu: _przed_gra sprzed menu zostaje ({E._przed_gra})")
+    sprawdz(starty == [{"gra": "kropka_tryb", "poziom": "latwy", "tempo": 150, "tryb": "dwoje"}],
+            f"przy_starcie: gra z menu, bez samego menu ({starty})")
+    sprawdz(fabryka == [("kropka_tryb", "latwy")] and g.przy_koncu is not None, f"przy_koncu z fabryki ({fabryka})")
+    sprawdz(E.link.kolory and len(E.link.kolory) == 1, "menu → gra: nic nie przywrócone po drodze")
+    E.zakoncz_gre()
+    await gra_skonczona(E)
+    sprawdz(E.gra is None and E.showing == "color" and len(E.link.kolory) == 2 and abs(E.link.kolory[-1][0] - 60) <= 1,
+            f"koniec gry z menu: wraca kolor sprzed menu ({E.showing}, {E.link.kolory})")
+
+    # B: bez wyboru, kolor sprzed menu od razu
+    E = P.CurtainEngine(hass, Lacze(), "menu 2")
+    await E.set_color(90, 100)
+    await E.menu()
+    sprawdz(E.gra.kafel == 0, "menu bez ostatniej: pierwszy kafel")
+    E.gra_wejscie("b", True)  # nie wcisnij(): po B menu się kończy i nie ma już klatek do czekania
+    E.gra_wejscie("b", False)
+    await gra_skonczona(E)
+    sprawdz(E.gra is None and E.showing == "color" and abs(E.link.kolory[-1][0] - 90) <= 1,
+            f"B w menu: wraca kolor sprzed menu ({E.showing})")
+
+    # Inna gra niż ostatnia: normalny, 100; bez fabryki – bez rekordów
+    E = P.CurtainEngine(hass, Lacze(), "menu 3")
+    await E.menu({"gra": "waz", "poziom": "latwy", "tempo": 150})
+    sprawdz(E.gra.kafel == 0, "ostatnia Wąż → pierwszy kafel")
+    E.gra.kafel = E.gra.kafle.index(("kropka", None))
+    await wcisnij(E, "start")
+    sprawdz(await czekaj_az(lambda: E.gra is not None and E.gra.id == "kropka"), "Start w menu włącza grę")
+    sprawdz(E.gra.p["poziom"] == "normalny" and E.gra.p["tempo"] == "100" and E.gra.przy_koncu is None,
+            f"inna gra niż ostatnia: normalny, 100, bez rekordów ({E.gra.p})")
+    await E.stop()
+
+    # Wybór ze starego serialu (coś zaczęło się w międzyczasie) – nic
+    E = P.CurtainEngine(hass, Lacze(), "menu 4")
+    await E.menu()
+    await E._z_menu(E.job_serial - 1, {"gra": "kropka", "tryb": None})
+    sprawdz(E.gra is not None and E.gra.id == "menu", "wybór ze starego serialu nie włącza gry")
+    await E.stop()
+
+    # Bezczynność kończy menu i przywraca
+    stara, P.GRA_BEZCZYNNOSC_S = P.GRA_BEZCZYNNOSC_S, 0.3
+    E = P.CurtainEngine(hass, Lacze(), "menu 5")
+    await E.set_color(30, 100)
+    await E.menu()
+    sprawdz(await czekaj_az(lambda: E.gra is None, 2.0), "menu: 2 min (tu 0,3 s) bez naciśnięcia kończy menu")
+    await asyncio.sleep(0.15)
+    sprawdz(E.showing == "color" and abs(E.link.kolory[-1][0] - 30) <= 1, "bezczynność menu → kolor sprzed menu")
+    P.GRA_BEZCZYNNOSC_S = stara
+
+    # Zwykła gra też do przy_starcie; błąd w przy_starcie nie zatrzymuje gry
+    E = P.CurtainEngine(hass, Lacze(), "menu 6")
+    starty.clear()
+    E.przy_starcie = starty.append
+    await E.graj("kropka", poziom="latwy", tempo=150)
+    sprawdz(starty == [{"gra": "kropka", "poziom": "latwy", "tempo": 150, "tryb": None}], f"przy_starcie: graj() ({starty})")
+    E.przy_starcie = lambda o: 1 / 0
+    logging.disable(logging.CRITICAL)
+    await E.graj("kropka")
+    logging.disable(logging.NOTSET)
+    sprawdz(E.gra is not None and E.gra.id == "kropka", "błąd w przy_starcie – gra rusza")
+    await E.stop()
+
+
 async def test_blokady(hass) -> None:
     """Dwa start() naraz przy trwającym zadaniu: na końcu działa dokładnie jedno zadanie (błąd podwójnego startu)."""
     E = P.CurtainEngine(hass, Lacze(), "blokada")
@@ -668,6 +752,7 @@ async def main() -> None:
 
     await test_blokady(hass)
     await testy_gier(hass)
+    await test_menu(hass)
     await test_harmonogramu(hass)
 
 

@@ -50,6 +50,20 @@ author – see `LICENSE`), based on upstream v2.3.0. Version `2.3.0+dk.N`. Chang
   button counts as held while any pad holds it). One pad, the keyboard and the screen work as before; the top bar
   shows the pad names, the full ids in the tooltip. Pad logic: `frontend/pady.js` (no DOM, tested in Node); the
   mock-up takes `pady=1|2` (fake pads on the keyboard).
+  2.3.0+dk.10: **games menu on the curtain**, for pads read by an external hub instead of a page (e.g. a small
+  service on a computer that has the pads paired over Bluetooth and sends `gra/wejscie` with a side for each pad, so
+  no screen has to be on). WebSocket `curtain_studio/gra/menu` (every signed-in user, like `gra/start`) opens the
+  menu when nothing plays and answers `{"serial": N}`; while a game or the menu is on it changes nothing and answers
+  `{"trwa": true}` – a hub can send it whenever Start is pressed and no game is on. The menu shows one tile per game
+  (Paletki twice: 1 player and 2 players, marked with one or two dots), dots for the position in the bottom row,
+  and starts on the last played game: left / up and right / down move through the tiles in a circle, A or Start
+  starts that game at once (the last game's level and tempo when it is the same game, else normal / 100 ms), B
+  leaves. After the chosen game – and after B, or 2 minutes with no press in the menu – the curtain shows what it
+  showed before the menu. The last game (`gra`, `poziom`, `tempo`, `tryb`) is kept in `.storage/curtain_studio.gry`
+  (field `ostatnia`; older files without it work). The menu is a hidden game (`ukryta` in `gra/lista`): no tile on
+  the Gry page and not in `play_game`; while it is on, the page's console says "Menu na kurtynie" and the game it
+  points at. A hub's first command can be `gra/menu`: an older version answers `unknown_command`, so the hub can
+  fall back to `gra/start`.
 - Tests without Home Assistant: `(for t in tests/test_*.py; do python3 "$t" || exit 1; done) && node tests/test_gry_pady.mjs`; image comparison old vs new:
   `python3 tools/zdjecie.py PHOTO…`.
 

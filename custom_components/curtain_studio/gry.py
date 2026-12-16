@@ -1,4 +1,4 @@
-"""Gry na kurtynie (qvc00 fork, 2.3.0+dk.9): grywalne gry 20×20 sterowane padem, panelem „Gry” albo klawiaturą.
+"""Gry na kurtynie (qvc00 fork, 2.3.0+dk.10): grywalne gry 20×20 sterowane padem, panelem „Gry” albo klawiaturą.
 
 Gra to efekt z wejściem od gracza: silnik (`player.py`) odpytuje ją co tick (`next()`), a naciśnięcia przekazuje
 przez `wcisnij()`. Gry mają osobny rejestr `GRY` (nie `EFFECTS`), więc nie trafiają na listę efektów światła, do
@@ -11,7 +11,8 @@ Zasady wspólne:
 - mechanika gatunku jest wolna, ale kształty, plansze, fale i nazwy są własne (żadnej kopii konkretnej gry);
 - naciśnięcie ma stronę (1 albo 2): strona 2 liczy się osobno tylko w grze dwustronnej (`strony = 2`, np. Paletki
   we dwoje – każdy gra ze swojego telefonu albo pada; dwa pady na jednym urządzeniu: pierwszy = lewa); gra
-  jednostronna każde naciśnięcie liczy jako stronę 1.
+  jednostronna każde naciśnięcie liczy jako stronę 1;
+- gra `ukryta` (dk.10: `Menu`) nie ma kafla w panelu ani na liście usługi play_game, a menu jej nie pokazuje.
 
 Czysty moduł (bez Home Assistanta): ładują go testy i narzędzie podglądu GIF.
 """
@@ -31,7 +32,8 @@ from .font import FONTS, text_mask
 
 _LOGGER = logging.getLogger(__name__)
 
-__all__ = ["GRY", "LIMIT_ZMIAN", "PRZYCISKI", "Gra", "lista_gier", "utworz_gre", "zarejestruj", "zmiany"]
+__all__ = ["GRY", "LIMIT_ZMIAN", "PRZYCISKI", "Gra", "Menu", "kafle_menu", "lista_gier", "utworz_gre", "zarejestruj",
+           "zmiany"]
 
 PRZYCISKI = ("gora", "dol", "lewo", "prawo", "a", "b", "start")
 KIERUNKI: dict[str, tuple[int, int]] = {"gora": (0, -1), "dol": (0, 1), "lewo": (-1, 0), "prawo": (1, 0)}
@@ -82,6 +84,7 @@ class Gra(Effect):
 
     przyciski: tuple[str, ...] = ()
     strony: int = 1  # 2 = gra dwustronna (każda strona z innego urządzenia)
+    ukryta: bool = False  # True = nie gra z listy (menu): bez kafla w panelu i w menu
     params = [
         Param("poziom", "Poziom", "choice", "normalny", options=["latwy", "normalny"]),
         Param("tempo", "Tempo (ms)", "choice", "100", options=["100", "150"]),
@@ -161,6 +164,24 @@ class Gra(Effect):
         self.zbocza_strony = {s: [p for st, p in pary if st == s] for s in (1, 2)}
         faza = self.faza
         self._tick_fazy += 1
+        self.obsluz_fazy(zbocza)
+        if self.faza != faza:
+            self.przejscie = True  # zmiana ekranu (start, pauza, wynik) może zmienić dużo pikseli
+        frame = blank()
+        if self.faza == "koniec":
+            self.rysuj_koniec(frame)
+        else:
+            self.rysuj(frame)
+            if self.faza == "czeka":
+                self.rysuj_start(frame)
+            elif self.faza == "pauza":
+                self.rysuj_pauze(frame)
+        return frame
+
+    def obsluz_fazy(self, zbocza: list[str]) -> None:
+        """Fazy czeka → gra ⇄ pauza → koniec → czeka i krok gry; `zbocza` = wszystkie strony tego ticku. Menu
+        (dk.10) ma własne – bez ekranu startowego, pauzy i wyniku."""
+        faza = self.faza
         if faza == "czeka":
             if "start" in zbocza or "a" in zbocza:
                 self._nowa()
@@ -179,18 +200,6 @@ class Gra(Effect):
             ):
                 self._nowa()
                 self._zmien_faze("czeka")
-        if self.faza != faza:
-            self.przejscie = True  # zmiana ekranu (start, pauza, wynik) może zmienić dużo pikseli
-        frame = blank()
-        if self.faza == "koniec":
-            self.rysuj_koniec(frame)
-        else:
-            self.rysuj(frame)
-            if self.faza == "czeka":
-                self.rysuj_start(frame)
-            elif self.faza == "pauza":
-                self.rysuj_pauze(frame)
-        return frame
 
     # ------------------------------------------------------- metody podklas
     def nowa_gra(self) -> None:
@@ -274,7 +283,10 @@ def _tryby(cls: type[Gra]) -> list[str]:
 
 
 def lista_gier() -> list[dict[str, Any]]:
-    return [{**cls.describe(), "przyciski": list(cls.przyciski), "tryby": _tryby(cls)} for cls in GRY.values()]
+    return [
+        {**cls.describe(), "przyciski": list(cls.przyciski), "tryby": _tryby(cls), "ukryta": cls.ukryta}
+        for cls in GRY.values()
+    ]
 
 
 # =================================================================== Wąż
@@ -1419,3 +1431,148 @@ class Paletki(Gra):
 
     def dodatki(self) -> dict[str, Any]:
         return {"punkty": list(self.punkty)}
+
+
+# =================================================================== Menu (dk.10)
+# Piktogram kafla: (x0, y0, wiersze, kolor), '#' = piksel. Każdy kafel ≤ 36 pikseli – zmiana kafla (stary znika,
+# nowy się pojawia, przesuwa się kropka pozycji) mieści się w LIMIT_ZMIAN.
+PIKTOGRAMY: dict[str, list[tuple[int, int, list[str], int]]] = {
+    "waz": [  # wąż w zakosach, biała głowa, czerwone jabłko
+        (4, 6, ["#########", "........#", "........#", "#########", "#........", "#........", "#####...."], ZIELONY),
+        (9, 12, ["#"], WHITE),
+        (13, 12, ["#"], CZERWONY),
+    ],
+    "cegly": [  # dwa rzędy cegieł, piłka, paletka
+        (3, 4, ["####.####.####"], CZERWONY),
+        (3, 6, ["####.####.####"], ZOLTY),
+        (11, 10, ["#"], WHITE),
+        (8, 15, ["#####"], WHITE),
+    ],
+    "obrona": [  # kosmita
+        (4, 5, ["...#####...", "..#######..", ".##.###.##.", ".#########.", "..#.#.#.#..", ".#.......#."], ZIELONY),
+    ],
+    "pamiec": [  # cztery kolorowe ćwiartki
+        (6, 5, ["###", "###", "###"], CZERWONY),
+        (11, 5, ["###", "###", "###"], ZOLTY),
+        (6, 10, ["###", "###", "###"], ZIELONY),
+        (11, 10, ["###", "###", "###"], NIEBIESKI),
+    ],
+    "paletki": [  # dwie paletki i piłka
+        (3, 7, ["#", "#", "#", "#", "#"], NIEBIESKI),
+        (16, 9, ["#", "#", "#", "#", "#"], CZERWONY),
+        (10, 10, ["#"], WHITE),
+    ],
+}
+TRYBY_MENU = {"komputer": "1 gracz", "dwoje": "2 graczy"}  # podpis kafla w panelu
+Y_TRYBU, Y_KROPEK = 16, HEIGHT - 1  # kropki trybu (Paletki: 1 albo 2) i kropki pozycji kafla
+
+
+def kafle_menu() -> list[tuple[str, str | None]]:
+    """Kafle menu: (gra, tryb) widocznych gier w kolejności rejestracji; gra z trybami = kafel na każdy tryb."""
+    kafle: list[tuple[str, str | None]] = []
+    for cls in GRY.values():
+        if cls.ukryta:
+            continue
+        tryby = _tryby(cls)
+        if tryby:
+            kafle.extend((cls.id, t) for t in tryby)
+        else:
+            kafle.append((cls.id, None))
+    return kafle
+
+
+def klucz_kafla(gra: str, tryb: str | None = None) -> str:
+    """„paletki:dwoje”, „waz” – parametr `ostatnia` menu."""
+    return f"{gra}:{tryb}" if tryb else gra
+
+
+def _kropki(frame: Frame, n: int, y: int, wybrana: int | None, kolor: int) -> None:
+    """n kropek wyśrodkowanych w wierszu y (co 2 piksele, przy więcej niż 10 – co 1); wybrana na biało."""
+    krok = 2 if n <= 10 else 1
+    x0 = (WIDTH - (krok * (n - 1) + 1)) // 2
+    for i in range(n):
+        put(frame, x0 + krok * i, y, WHITE if i == wybrana else kolor)
+
+
+@zarejestruj
+class Menu(Gra):
+    """Menu gier na kurtynie (dk.10; otwiera je `gra/menu`, np. Start na padzie, gdy nic nie gra). Kafel = gra,
+    Paletki dwa razy (1 gracz z komputerem, 2 graczy). Kierunki zmieniają kafel w kółko, A albo Start wybiera
+    (`wybor`, silnik od razu włącza grę), B kończy bez wyboru (silnik przywraca to, co było przed menu). Bez ekranu
+    startowego, pauzy, wyniku i rekordu; 2 min bez naciśnięcia kończy menu jak grę. `ostatnia` = zaznaczony kafel na
+    start (nieznany = pierwszy)."""
+
+    id = "menu"
+    name = "Menu"
+    icon = "mdi:view-grid"
+    description = "Wybór gry na kurtynie padem: kierunki zmieniają grę, A albo Start ją włącza, B wraca."
+    przyciski = PRZYCISKI
+    ukryta = True
+    params = Gra.params + [Param("ostatnia", "Ostatnia gra", "text", "")]
+
+    def setup(self) -> None:
+        self.kafle = kafle_menu()
+        klucze = [klucz_kafla(*k) for k in self.kafle]
+        ostatnia = str(self.p.get("ostatnia") or "")
+        self.kafel = klucze.index(ostatnia) if ostatnia in klucze else 0
+        self.wybor: dict[str, Any] | None = None
+        super().setup()
+
+    @property
+    def liczy_rekord(self) -> bool:
+        return False
+
+    def nowa_gra(self) -> None:
+        self.faza = "menu"  # bez czeka/pauza/koniec: render() rysuje tylko planszę
+
+    def obsluz_fazy(self, zbocza: list[str]) -> None:
+        if self.t == 0:
+            self.przejscie = True  # pierwszy obraz menu zastępuje to, co było na kurtynie
+        if self.zakonczona:
+            return
+        for p in zbocza:
+            if p == "b" or not self.kafle:
+                self.zakonczona = True
+                return
+            if p in ("lewo", "gora"):
+                self.kafel = (self.kafel - 1) % len(self.kafle)
+            elif p in ("prawo", "dol"):
+                self.kafel = (self.kafel + 1) % len(self.kafle)
+            elif p in ("a", "start"):
+                gra, tryb = self.kafle[self.kafel]
+                self.wybor = {"gra": gra, "tryb": tryb}
+                self.zakonczona = True
+                return
+
+    def _litera(self, gra: str) -> list[tuple[int, int, list[str], int]]:
+        """Gra bez piktogramu: pierwsza litera nazwy."""
+        cls = GRY.get(gra)
+        maska = text_mask((cls.name if cls else gra)[:1].upper(), FONTS["small"])
+        wiersze = ["".join("#" if jest else "." for jest in w) for w in maska]
+        szer = len(wiersze[0]) if wiersze else 0
+        return [((WIDTH - szer) // 2, 7, wiersze, WHITE)]
+
+    def rysuj(self, frame: Frame) -> None:
+        if not self.kafle:
+            return
+        gra, tryb = self.kafle[self.kafel]
+        for x0, y0, wiersze, kolor in PIKTOGRAMY.get(gra) or self._litera(gra):
+            rysunek(frame, wiersze, x0, y0, kolor)
+        if tryb is not None:
+            cls = GRY.get(gra)
+            tryby = _tryby(cls) if cls else []
+            _kropki(frame, tryby.index(tryb) + 1 if tryb in tryby else 1, Y_TRYBU, None, ZOLTY)
+        _kropki(frame, len(self.kafle), Y_KROPEK, self.kafel, NIEBIESKI)
+
+    def nazwa_kafla(self) -> str:
+        if not self.kafle:
+            return ""
+        gra, tryb = self.kafle[self.kafel]
+        cls = GRY.get(gra)
+        nazwa = cls.name if cls else gra
+        return f"{nazwa} – {TRYBY_MENU.get(tryb, tryb)}" if tryb else nazwa
+
+    def dodatki(self) -> dict[str, Any]:
+        if not self.kafle:
+            return {}
+        return {"kafel": klucz_kafla(*self.kafle[self.kafel]), "kafel_nazwa": self.nazwa_kafla()}

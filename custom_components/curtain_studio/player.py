@@ -18,7 +18,7 @@ from . import calibration
 from .ble import CurtainLink, CurtainLinkError
 from .color import parse_color
 from .const import DEFAULT_PROFILE, DOMAIN, GRA_BEZCZYNNOSC_S, PROFILES, SIGNAL_GRA, SIGNAL_STATUS
-from .gry import Gra, utworz_gre
+from .gry import Gra, klucz_kafla, utworz_gre
 from .render import Frame, blank, render_static, validate_frame
 from .sources import Show, action_source, library
 from .transport import AckTap, UploadResult, monotonic, native_music, native_scene, upload_frame, upload_two_slot
@@ -125,6 +125,11 @@ class CurtainEngine:
         # What the curtain showed before the game (back after the game's natural end) and the last play() call.
         self._przed_gra: dict[str, Any] | None = None
         self._ostatnia_akcja: dict[str, Any] | None = None
+        # dk.10, set by __init__.py: (game, level) → end-of-round callback for a game chosen in the menu (None = no
+        # records), and the callback told about every started game but the menu ({gra, poziom, tempo, tryb}).
+        self.przy_koncu_dla: Callable[[str, str], Callable[[int, str | None], bool]] | None = None
+        self.przy_starcie: Callable[[dict[str, Any]], None] | None = None
+        self._menu_ostatnia: dict[str, Any] | None = None  # the last game when the menu opened (its level, tempo)
         link.add_listener(self._link_changed)
 
     @callback
@@ -289,13 +294,15 @@ class CurtainEngine:
         item: str | None = None,
         gra: bool = False,
         ostatnia: dict[str, Any] | None = None,
+        z_menu: bool = False,
     ) -> int:
         """Stop the job in flight and start a new one. Never call it from inside a curtain job: it would wait in
         stop() for itself. In Home Assistant the task starts eagerly: `work` runs up to its first await before
         this returns. `gra`: a game – what was on is noted first (under the lock, so no newer action slips in
-        between) and an off curtain is switched on. `ostatnia`: the play() call to bring back after a game."""
+        between) and an off curtain is switched on. `ostatnia`: the play() call to bring back after a game.
+        `z_menu`: the game chosen in the menu keeps what was noted before the menu."""
         async with self._job_lock:
-            if gra and self.gra is None:
+            if gra and self.gra is None and not z_menu:
                 self._przed_gra = self._zapamietaj_przed_gra()  # a game after a game keeps the original
             await self.stop()
             if gra:
@@ -591,20 +598,33 @@ class CurtainEngine:
         origin: str = "manual",
         gracz: str | None = None,
         tryb: str | None = None,
+        parametry: dict[str, Any] | None = None,
+        z_menu: bool = False,
     ) -> int:
         """Start a game (gry.py) as the curtain job; returns its job serial.
 
-        `tryb` = the game's mode parameter (Paletki: komputer / dwoje); left out when empty.
+        `tryb` = the game's mode parameter (Paletki: komputer / dwoje); left out when empty. `parametry` = other
+        game parameters (the menu: `ostatnia`). `z_menu` = chosen in the menu (start() keeps `_przed_gra`).
+
+        dk.10: every game but a hidden one (the menu) is told to `przy_starcie` ({gra, poziom, tempo, tryb}). A menu
+        that ends with a choice (`gra.wybor`) starts that game at once instead of bringing back what was on.
 
         `przy_koncu(wynik, gracz)` is called once at the end of each round with the player chosen at that moment
         (True = new record). After the game's natural end (idle timeout, zakoncz_gre) the curtain gets back what it
         showed before the game; a stop, off, colour or any new content ends the game without that."""
-        params: dict[str, Any] = {"poziom": poziom, "tempo": str(tempo)}
+        params: dict[str, Any] = {**(parametry or {}), "poziom": poziom, "tempo": str(tempo)}
         if tryb:
             params["tryb"] = tryb
         gra = utworz_gre(gra_id, params)
         if przy_koncu is not None:
             gra.przy_koncu = lambda wynik: przy_koncu(wynik, self.gra_gracz)  # the player at the end, not the start
+        if not gra.ukryta and self.przy_starcie is not None:
+            try:
+                self.przy_starcie(
+                    {"gra": gra.id, "poziom": gra.p["poziom"], "tempo": int(gra.p["tempo"]), "tryb": gra.p.get("tryb")}
+                )
+            except Exception:  # noqa: BLE001 - noting the last game never stops the game
+                _LOGGER.exception("Curtain Studio: could not note the last game %s", gra_id)
 
         async def work() -> None:
             # The task starts eagerly (inside start(), before it returns): the game state is set here, before the
@@ -623,17 +643,57 @@ class CurtainEngine:
                     async_dispatcher_send(self.hass, SIGNAL_GRA.format(self.address), None)
                 if ok:
                     # A separate task: the job must not wait in stop() for itself (restoring stops this job).
+                    wybor = getattr(gra, "wybor", None)
                     self.hass.async_create_background_task(
-                        self._po_grze(serial), name=f"curtain_studio {self.address} after game"
+                        self._z_menu(serial, wybor) if wybor else self._po_grze(serial),
+                        name=f"curtain_studio {self.address} after game",
                     )
 
         # From here until the game's work() runs the scheduler already sees a game (gra_zajmuje): a tick while
         # start() waits for the lock or in stop() must not queue a rule that would end the new game.
         self._gra_startuje += 1
         try:
-            return await self.start(f"gra {gra.name}", work, origin=origin, item=gra.name, gra=True)
+            return await self.start(f"gra {gra.name}", work, origin=origin, item=gra.name, gra=True, z_menu=z_menu)
         finally:
             self._gra_startuje -= 1
+
+    async def menu(self, ostatnia: dict[str, Any] | None = None) -> int:
+        """The games menu on the curtain (dk.10, `gra/menu`): the tile of `ostatnia` ({gra, tryb, poziom, tempo})
+        is chosen first; returns the job serial."""
+        self._menu_ostatnia = dict(ostatnia) if ostatnia else None
+        klucz = klucz_kafla(ostatnia["gra"], ostatnia.get("tryb")) if ostatnia and ostatnia.get("gra") else ""
+        return await self.graj("menu", origin="menu", parametry={"ostatnia": klucz})
+
+    def _ustawienia_z_menu(self, gra_id: str) -> tuple[str, int]:
+        """Level and tempo for the game chosen in the menu: of the last game when it is the same, else normal, 100."""
+        o = self._menu_ostatnia or {}
+        if o.get("gra") != gra_id:
+            return "normalny", 100
+        poziom = o.get("poziom") if o.get("poziom") in ("latwy", "normalny") else "normalny"
+        tempo = o.get("tempo") if o.get("tempo") in (100, 150) else 100
+        return poziom, tempo
+
+    async def _z_menu(self, serial: int, wybor: dict[str, Any]) -> None:
+        """The menu ended with a choice: that game at once, unless something else started meanwhile. `_przed_gra`
+        from before the menu stays, so after this game the curtain gets back what it showed before the menu."""
+        if self.job_serial != serial:
+            return
+        gra_id = wybor["gra"]
+        poziom, tempo = self._ustawienia_z_menu(gra_id)
+        fabryka = self.przy_koncu_dla
+        try:
+            await self.graj(
+                gra_id,
+                poziom=poziom,
+                tempo=tempo,
+                tryb=wybor.get("tryb"),
+                przy_koncu=fabryka(gra_id, poziom) if fabryka is not None else None,
+                origin="menu",
+                z_menu=True,
+            )
+        except Exception as err:  # noqa: BLE001 - the menu is over: bring back what was on before it
+            _LOGGER.warning("Curtain Studio: could not start %s from the menu on %s: %s", gra_id, self.address, err)
+            await self._po_grze(serial)
 
     @property
     def gra_zajmuje(self) -> bool:

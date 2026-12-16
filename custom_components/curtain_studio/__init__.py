@@ -52,7 +52,7 @@ from .sources import validate_action
 from .transport import NATIVE_SCENES, PAUSE_KEYS
 
 _LOGGER = logging.getLogger(__name__)
-VERSION = "2.3.0+dk.9"
+VERSION = "2.3.0+dk.10"
 PLATFORMS = [
     Platform.BUTTON,
     Platform.LIGHT,
@@ -266,7 +266,7 @@ EFFECT_SCHEMA = vol.Schema(
 GAME_SCHEMA = vol.Schema(
     {
         CURTAIN: cv.string,
-        vol.Required("game"): vol.In(list(GRY)),
+        vol.Required("game"): vol.In([g for g, cls in GRY.items() if not cls.ukryta]),  # not the menu (dk.10)
         vol.Optional("level", default="normalny"): vol.In(["latwy", "normalny"]),
         vol.Optional("tempo", default=100): vol.All(vol.Coerce(int), vol.In([100, 150])),
         vol.Optional("player"): vol.Any(None, vol.All(cv.string, vol.Length(max=MAX_IMIE))),
@@ -758,6 +758,14 @@ def zapisz_rekordy(hass: HomeAssistant) -> None:
     async_dispatcher_send(hass, SIGNAL_REKORDY)
 
 
+@callback
+def zapisz_ostatnia(hass: HomeAssistant, ostatnia: dict[str, Any]) -> None:
+    """A game started (engine.przy_starcie, dk.10): note it as the last game for the menu; no panel push."""
+    data = hass.data[DOMAIN]
+    if data["rekordy"].ustaw_ostatnia(ostatnia):
+        data["rekordy_store"].async_delay_save(data["rekordy"].dane, 2)
+
+
 def przy_koncu_dla(hass: HomeAssistant, gra_id: str, poziom: str):
     """End-of-round callback for engine.graj(): (score, player at that moment) → True for a new record."""
 
@@ -869,6 +877,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
     link = CurtainLink(hass, address, entry.title)
     engine = CurtainEngine(hass, link, entry.title)
+    # dk.10: a game chosen in the menu reports its score like one from the panel; every started game is the last one
+    engine.przy_koncu_dla = lambda gra, poziom: przy_koncu_dla(hass, gra, poziom)
+    engine.przy_starcie = lambda ostatnia: zapisz_ostatnia(hass, ostatnia)
     engines(hass)[address] = engine
     entry.runtime_data = engine
     link.start()

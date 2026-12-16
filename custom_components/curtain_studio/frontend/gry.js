@@ -1,4 +1,6 @@
-// Curtain Studio – "Gry" page (qvc00 fork, 2.3.0+dk.9): games on the curtain for every signed-in user, no admin.
+// Curtain Studio – "Gry" page (qvc00 fork, 2.3.0+dk.10): games on the curtain for every signed-in user, no admin.
+// dk.10: hidden games (the menu on the curtain, opened by a pad hub with gra/menu) get no tile; while the menu is on
+// the console says "Menu na kurtynie" and shows the menu's buttons.
 // Two views: choosing (game, level, tempo, player, records) while nothing plays, the console (live view, joystick or
 // arrows, A / B / Start, pad, keyboard) while a game runs. A game starts only with "Graj" – opening the page never
 // starts one. URL parameters: gra=<id> marks a tile, dotyk=1/0 forces the touch / computer controls, kiosk=1 with
@@ -260,7 +262,8 @@ class CurtainStudioGry extends HTMLElement {
       this._kioskZeruj(); // a kiosk still goes back after 2 minutes
       return;
     }
-    this.wybrana = this.gry.some((g) => g.id === this.parGra) ? this.parGra : this.gry[0]?.id;
+    const widoczne = this.gry.filter((g) => !g.ukryta);
+    this.wybrana = widoczne.some((g) => g.id === this.parGra) ? this.parGra : widoczne[0]?.id;
     this._kafle();
     this._polacz();
     this._odswiez();
@@ -449,6 +452,7 @@ class CurtainStudioGry extends HTMLElement {
 
   _kafle() {
     this.$("kafle").innerHTML = this.gry
+      .filter((g) => !g.ukryta)
       .map((g) => `<div class="tile" data-g="${esc(g.id)}" title="${esc(g.description)}"><canvas></canvas>
         <div class="t"><span>${esc(g.name)}</span></div><div class="d">${esc(g.description)}</div></div>`)
       .join("");
@@ -523,12 +527,15 @@ class CurtainStudioGry extends HTMLElement {
     }
     const id = gra ? this.stan.gra : this.wybrana;
     const poziom = gra ? this.stan.poziom : this.poziom;
-    const nazwa = this.gry.find((g) => g.id === id)?.name || id;
-    const tytul = `Rekordy: ${esc(nazwa)}, ${poziom === "latwy" ? "łatwy" : "normalny"}`;
+    const menu = gra && !!this.gry.find((g) => g.id === id)?.ukryta; // the menu on the curtain: no records
+    const nazwa = this.gry.find((g) => g.id === id)?.name || (gra && this.stan.nazwa) || id;
+    const tytul = menu ? "Menu na kurtynie" : `Rekordy: ${esc(nazwa)}, ${poziom === "latwy" ? "łatwy" : "normalny"}`;
     this.$(gra ? "rek-tytul-k" : "rek-tytul-w").innerHTML = tytul;
     const bezRekordow = gra ? this.stan.rekordy === false : dwoje;
-    this.$(gra ? "rek-k" : "rek-w").innerHTML = (bezRekordow ? `<div class="hint">We dwoje wyniki nie trafiają do rekordów.</div>` : "")
-      + this._tabela(id, poziom, gra ? this.stan.gracz : this.gracz);
+    this.$(gra ? "rek-k" : "rek-w").innerHTML = menu
+      ? `<div class="hint">Kierunki zmieniają grę, A albo Start ją włącza, B wraca do tego, co było na kurtynie.</div>`
+      : (bezRekordow ? `<div class="hint">We dwoje wyniki nie trafiają do rekordów.</div>` : "")
+        + this._tabela(id, poziom, gra ? this.stan.gracz : this.gracz);
     if (gra) this._konsola();
   }
 
@@ -549,7 +556,10 @@ class CurtainStudioGry extends HTMLElement {
 
   _konsola() {
     const s = this.stan;
-    this.$("faza").textContent = `${s.nazwa}: ${FAZY[s.faza] || s.faza}`;
+    const menu = !!this.gry.find((g) => g.id === s.gra)?.ukryta;
+    this.$("faza").textContent = menu
+      ? `Menu na kurtynie${s.kafel_nazwa ? `: ${s.kafel_nazwa}` : ""}`
+      : `${s.nazwa}: ${FAZY[s.faza] || s.faza}`;
     const liczby = Array.isArray(s.punkty)
       ? [`Wynik <b>${Number(s.punkty[0]) || 0} : ${Number(s.punkty[1]) || 0}</b>`]
       : [`Wynik <b>${Number(s.wynik) || 0}</b>`];
@@ -558,7 +568,7 @@ class CurtainStudioGry extends HTMLElement {
     if (typeof s.bomby === "number") liczby.push(`Bomby <b>${s.bomby}</b>`);
     if (ULEPSZENIA[s.ulepszenie]) liczby.push(`<b>${ULEPSZENIA[s.ulepszenie]}</b>${s.ulepszenie_s ? ` ${Number(s.ulepszenie_s)} s` : ""}`);
     if (typeof s.boss === "number") liczby.push(`Boss <b>${s.boss} %</b>`);
-    this.$("liczby").innerHTML = liczby.join("");
+    this.$("liczby").innerHTML = menu ? "" : liczby.join("");
     this.$("nowy").hidden = !s.nowy_rekord;
     this.$("strona-box").hidden = s.strony !== 2 || !!this._przypisanie; // two pads: their sides instead
     this.$("pady-box").hidden = s.strony !== 2 || !this._przypisanie;

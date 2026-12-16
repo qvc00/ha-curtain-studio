@@ -1,8 +1,8 @@
-"""Test rekordów gier i listy graczy (`rekordy.py`, 2.3.0+dk.6) – bez HA.
+"""Test rekordów gier i listy graczy (`rekordy.py`, 2.3.0+dk.10) – bez HA.
 
 Sprawdza: dodanie gracza, duplikat (bez względu na wielkość liter), limit 10, za długie / puste imię; `zglos` – nowy
 rekord, słabszy wynik, wynik 0, gość; `tabela` malejąco; `Rekordy(r.dane())` daje to samo; usunięcie gracza zostawia
-jego rekordy; zepsuty plik nie psuje reszty.
+jego rekordy; zepsuty plik nie psuje reszty; dk.10: ostatnia gra (zapis, odczyt, stary plik, zepsute wartości).
 
     python3 tests/test_kurtyna_rekordy.py
 """
@@ -92,6 +92,22 @@ sprawdz(r.zglos("waz", "latwy", None, 50, "2026-12-15") and len(r.tabela()["waz"
         and r.tabela()["waz"]["latwy"][0]["gracz"] == R.GOSC
         and all(w["gracz"] != "Dawny 0" for w in r.tabela()["waz"]["latwy"]),
         f"pełna tabela: lepszy wynik wypiera najsłabszy (najwyżej {R.MAX_WPISOW})")
+
+# --- dk.10: ostatnia gra (menu na kurtynie)
+r = R.Rekordy()
+sprawdz(r.ostatnia is None and r.dane()["ostatnia"] is None, "ostatnia: nowa tabela – brak")
+sprawdz(R.Rekordy({"gracze": ["A"], "rekordy": {}}).ostatnia is None, "ostatnia: stary plik bez pola = None")
+sprawdz(r.ustaw_ostatnia({"gra": "paletki", "poziom": "latwy", "tempo": 150, "tryb": "dwoje"}), "ostatnia: ustawiona → True")
+sprawdz(not r.ustaw_ostatnia({"gra": "paletki", "poziom": "latwy", "tempo": 150, "tryb": "dwoje"}), "ta sama → False (bez zapisu)")
+kopia = R.Rekordy(json.loads(json.dumps(r.dane())))
+sprawdz(kopia.ostatnia == {"gra": "paletki", "poziom": "latwy", "tempo": 150, "tryb": "dwoje"}, "ostatnia: zapis i odczyt")
+sprawdz(r.ustaw_ostatnia({"gra": "waz", "poziom": "x", "tempo": "zle", "tryb": ""})
+        and r.ostatnia == {"gra": "waz", "poziom": "normalny", "tempo": 100, "tryb": None},
+        f"ostatnia: wartości spoza list → domyślne ({r.ostatnia})")
+sprawdz(not r.ustaw_ostatnia({"poziom": "latwy"}) and not r.ustaw_ostatnia("waz") and r.ostatnia["gra"] == "waz",
+        "ostatnia: zepsuta nie nadpisuje")
+sprawdz(R.Rekordy({"ostatnia": {"gra": 5}}).ostatnia is None and R.Rekordy({"ostatnia": [1]}).ostatnia is None,
+        "ostatnia: zepsuta w pliku = None")
 
 print()
 if BLEDY:

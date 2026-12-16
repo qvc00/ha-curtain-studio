@@ -1149,7 +1149,7 @@ def pilka(g, bx: int, by: int, kx: int, nach: int, v: float = 1.0, ax: float = 0
 
 
 P = G.Paletki
-sprawdz(P.id == "paletki" and P.name == "Paletki" and [k for k in G.GRY if k != "kropka"]
+sprawdz(P.id == "paletki" and P.name == "Paletki" and [k for k, c in G.GRY.items() if k != "kropka" and not c.ukryta]
         == ["waz", "cegly", "obrona", "pamiec", "paletki"], "Paletki: piąta gra (ostatni kafel), nazwa")
 sprawdz(P.przyciski == ("gora", "dol", "start") and {x["id"]: x for x in G.lista_gier()}["paletki"]["tryby"]
         == ["komputer", "dwoje"], "Paletki: przyciski góra / dół / Start, tryby komputer i dwoje")
@@ -1302,6 +1302,74 @@ for tryb in ("komputer", "dwoje"):
         sprawdz(najwiecej <= G.LIMIT_ZMIAN and partie >= 1,
                 f"Paletki {tryb} {poziom}: 3000 ticków losowo – max {najwiecej} zmian poza przejściem, "
                 f"{przejscia} przejść, {partie} partii")
+
+# --- dk.10: menu gier na kurtynie (ukryta „gra”)
+KAFLE = [("waz", None), ("cegly", None), ("obrona", None), ("pamiec", None), ("paletki", "komputer"),
+         ("paletki", "dwoje"), ("kropka", None)]
+sprawdz(G.kafle_menu() == KAFLE, f"menu: kafle widocznych gier w kolejności, Paletki dwa razy ({G.kafle_menu()})")
+lista = {g["id"]: g for g in G.lista_gier()}
+sprawdz(lista["menu"]["ukryta"] is True and not any(g["ukryta"] for k, g in lista.items() if k != "menu"),
+        "menu: lista_gier ma pole ukryta (tylko menu)")
+sprawdz(lista["menu"]["przyciski"] == list(G.PRZYCISKI), "menu: przyciski kierunki, A, B, Start")
+m = G.utworz_gre("menu")
+konce: list = []
+m.przy_koncu = lambda w: konce.append(w) or True
+sprawdz(m.kafel == 0 and m.faza == "menu" and m.stan()["rekordy"] is False and m.stan()["kafel"] == "waz",
+        f"menu bez ostatniej: pierwszy kafel, faza menu, bez rekordu ({m.stan()})")
+tick(m)
+sprawdz(m.przejscie, "menu: pierwsza klatka to przejście (zastępuje kurtynę)")
+tick(m)
+sprawdz(not m.przejscie and not m.zakonczona, "menu: klatka bez naciśnięcia – bez przejścia, menu trwa")
+for p, oczek in (("prawo", 1), ("prawo", 2), ("dol", 3), ("lewo", 2), ("gora", 1), ("lewo", 0), ("lewo", 6),
+                 ("prawo", 0)):
+    stuknij(m, p)
+    tick(m)
+    sprawdz(m.kafel == oczek, f"menu: {p} → kafel {oczek} (jest {m.kafel}, w kółko)")
+stuknij(m, "prawo")
+stuknij(m, "prawo")
+tick(m)
+sprawdz(m.kafel == 2, "menu: dwa naciśnięcia w jednym ticku = dwa kafle")
+stuknij(m, "start")
+tick(m)
+sprawdz(m.zakonczona and m.wybor == {"gra": "obrona", "tryb": None} and m.faza == "menu",
+        f"menu: Start wybiera (bez pauzy) ({m.wybor}, {m.faza})")
+stuknij(m, "prawo")
+tick(m)
+sprawdz(m.kafel == 2 and m.wybor["gra"] == "obrona", "menu: po wyborze naciśnięcia nic nie zmieniają")
+m = G.utworz_gre("menu", {"ostatnia": "paletki:dwoje"})
+sprawdz(m.kafel == 5 and m.stan()["kafel_nazwa"] == "Paletki – 2 graczy", f"menu: ostatnia zaznacza kafel ({m.kafel})")
+stuknij(m, "a")
+tick(m)
+sprawdz(m.wybor == {"gra": "paletki", "tryb": "dwoje"}, f"menu: A wybiera Paletki z trybem ({m.wybor})")
+m = G.utworz_gre("menu", {"ostatnia": "nie_ma_takiej"})
+stuknij(m, "b")
+tick(m)
+sprawdz(m.kafel == 0 and m.zakonczona and m.wybor is None, "menu: nieznana ostatnia = pierwszy kafel; B bez wyboru")
+m = G.utworz_gre("menu", {"ostatnia": "waz"})
+m.przy_koncu = lambda w: konce.append(w) or True
+fazy = set()
+for _ in range(300):
+    stuknij(m, "prawo")
+    tick(m)
+    fazy.add(m.faza)
+sprawdz(fazy == {"menu"} and not konce and not m.zakonczona,
+        f"menu: 300 ticków – zawsze faza menu, bez rekordu, bez końca ({fazy}, {konce})")
+klatki = []
+for i in range(len(KAFLE)):
+    m.kafel = i
+    fr = E.blank()
+    m.rysuj(fr)
+    klatki.append(fr)
+piksele = {k: sum(len(w.replace(".", "")) for _, _, ws, _ in G.PIKTOGRAMY[k] for w in ws)
+           for k in G.PIKTOGRAMY}
+sprawdz(all(n <= 36 for n in piksele.values()), f"menu: piktogramy ≤ 36 pikseli ({piksele})")
+najwiecej = max(G.zmiany(a, b) for a in klatki for b in klatki)
+sprawdz(najwiecej <= G.LIMIT_ZMIAN, f"menu: zmiana dowolnego kafla na dowolny ≤ LIMIT_ZMIAN ({najwiecej})")
+sprawdz(len({tuple(k) for k in klatki}) == len(KAFLE), "menu: każdy kafel wygląda inaczej (Paletki 1 i 2 kropki)")
+sprawdz(sum(1 for x in range(20) if klatki[6][19 * 20 + x] == E.WHITE) == 1
+        and sum(1 for x in range(20) if klatki[6][19 * 20 + x] != E.OFF) == len(KAFLE),
+        "menu: kropki pozycji w ostatnim wierszu, wybrana biała")
+sprawdz(sum(1 for p in klatki[6] if p != E.OFF) > len(KAFLE), "menu: gra bez piktogramu – litera nazwy")
 
 print()
 if BLEDY:
