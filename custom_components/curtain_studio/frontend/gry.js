@@ -1,18 +1,24 @@
-// Curtain Studio – "Gry" page (qvc00 fork, 2.3.0+dk.8): games on the curtain for every signed-in user, no admin.
+// Curtain Studio – "Gry" page (qvc00 fork, 2.3.0+dk.9): games on the curtain for every signed-in user, no admin.
 // Two views: choosing (game, level, tempo, player, records) while nothing plays, the console (live view, joystick or
 // arrows, A / B / Start, pad, keyboard) while a game runs. A game starts only with "Graj" – opening the page never
 // starts one. URL parameters: gra=<id> marks a tile, dotyk=1/0 forces the touch / computer controls, kiosk=1 with
 // powrot=<path> fills the screen and goes back after 120 s with no press.
 // Two-player games (Paletki "we dwoje"): each phone picks its side ("Moja paletka", kept on the device) and sends it
 // with every press; a game with modes (`tryby` from gra/lista) gets a "Tryb" row next to the level.
+// Two pads on one device (pady.js): the first is the left paddle, the second the right one; the side is kept per pad
+// name on the device, so it survives pads waking up in another order, and "⇄ Zamień" swaps them; when one of the two
+// drops, the other keeps its paddle (the device's side follows it). One-player games: every pad steers.
 const V = new URL(import.meta.url).search;
 const { LedGrid, STYLE, esc, BLANK, WHITE, thumb } = await import(new URL(`./ui.js${V}`, import.meta.url).href);
+const { polaczonePady, nazwaPada, przyciskiPada, przypiszStrony, zamienStrony, stronaPozostalego, doPuszczenia, Trzymane } =
+  await import(new URL(`./pady.js${V}`, import.meta.url).href);
 
 const KLUCZ_GRACZ = "curtain_studio.gry.gracz";
 const KLUCZ_TEMPO = "curtain_studio.gry.tempo";
 const KLUCZ_POZIOM = "curtain_studio.gry.poziom";
 const KLUCZ_TRYB = "curtain_studio.gry.tryb";
 const KLUCZ_STRONA = "curtain_studio.gry.strona";
+const KLUCZ_PADY = "curtain_studio.gry.pady"; // { "<pad id>": 1 | 2 }
 const KIOSK_MS = 120000;
 const FAZY = { czeka: "Czeka na start", gra: "Gra", pauza: "Pauza", koniec: "Koniec" };
 const ETAP = { cegly: "Plansza", obrona: "Fala", pamiec: "Runda", paletki: "Set" };
@@ -21,7 +27,6 @@ const KLAWISZE = {
   ArrowUp: "gora", ArrowDown: "dol", ArrowLeft: "lewo", ArrowRight: "prawo",
   Space: "a", KeyZ: "a", KeyX: "b", Enter: "start", NumpadEnter: "start", KeyP: "start",
 };
-const PAD = { 12: "gora", 13: "dol", 14: "lewo", 15: "prawo", 0: "a", 1: "b", 9: "start" };
 const POLA = new Set(["INPUT", "SELECT", "TEXTAREA"]);
 
 // Tile pictures: own drawings, 20 x 20, colour bytes as on the curtain.
@@ -82,6 +87,14 @@ function zapisz(klucz, wartosc) {
   try {
     localStorage.setItem(klucz, wartosc);
   } catch {}
+}
+function czytajPady() {
+  try {
+    const m = JSON.parse(czytaj(KLUCZ_PADY, "{}"));
+    return m && typeof m === "object" && !Array.isArray(m) ? m : {};
+  } catch {
+    return {};
+  }
 }
 const data = (iso) => (iso && /^\d{4}-\d\d-\d\d$/.test(iso) ? iso.split("-").reverse().join(".") : esc(iso || ""));
 
@@ -166,6 +179,7 @@ table.rek tr.ja td { color: var(--primary-color); }
   :host([dotyk]) .przyciski [data-p=b] { width:min(76px, 20vw); margin-top:0; }
 }
 .pasek .strona { display:flex; align-items:center; gap:8px; } .pasek .strona .lbl { font-size:15px; }
+.pasek .strona .nazwa { max-width:16vw; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .pasek .siec { font-size:13px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
 .hint.klaw { text-align:center; }
 `;
@@ -186,7 +200,11 @@ class CurtainStudioGry extends HTMLElement {
     this.gracz = null; // "" = guest; null = not settled yet
     this._poOtwarciu = true; // the first package after opening / reconnecting (see _paczka)
     this._wybieram = false; // choosing another game while one runs ("Inna gra")
-    this._zrodla = { klaw: new Set(), pad: new Set(), dotyk: new Set(), ekran: new Set() };
+    this._trzymane = new Trzymane(); // held buttons per source: klaw, ekran, dotyk, pad0…pad3
+    this._pamiecPadow = czytajPady(); // pad id → side, kept on the device
+    this._zamiana = false; // two pads with the same id: swapped by "⇄ Zamień" (until reload)
+    this._przypisanie = null; // two or more pads: { [slot]: side }
+    this._padyKlucz = ""; // "slot:id|…" of the pads last seen
     this._joyKierunek = null;
     const q = new URLSearchParams(location.search);
     this.kiosk = q.get("kiosk") === "1";
@@ -344,6 +362,8 @@ class CurtainStudioGry extends HTMLElement {
             <span class="grow"></span>
             <div class="strona" id="strona-box" hidden><span class="lbl">Moja paletka:</span>
               <div class="seg" id="strona"><button data-v="1">◀ Lewa</button><button data-v="2">Prawa ▶</button></div></div>
+            <div class="strona" id="pady-box" hidden><span class="lbl">Pady:</span><span class="lbl nazwa" id="pad-l"></span>
+              <span class="lbl">·</span><span class="lbl nazwa" id="pad-p"></span><button class="sec" id="zamien">⇄ Zamień</button></div>
             <div class="gracz" id="gracz-k-box"><span class="lbl">Gra:</span><select id="gracz-k"></select></div>
             <button class="sec" id="inna">Inna gra</button>
             <button class="warn" id="zakoncz">Zakończ grę</button>
@@ -407,6 +427,14 @@ class CurtainStudioGry extends HTMLElement {
       this._wybieram = true;
       this._odswiez();
     });
+    this.$("zamien").addEventListener("click", (ev) => {
+      ev.currentTarget.blur(); // arrows must steer the game, not this button
+      const lista = this._pady();
+      const w = zamienStrony(lista, this._pamiecPadow, this._zamiana);
+      this._zamiana = w.zamiana;
+      this._zapiszPady(w.pamiec);
+      this._padyZmiana(lista, true);
+    });
     this.$("wroc-gra").addEventListener("click", () => {
       this._wybieram = false;
       this._odswiez();
@@ -438,6 +466,8 @@ class CurtainStudioGry extends HTMLElement {
     if ("gracze" in w) this.gracze = w.gracze || [];
     if ("rekordy" in w) this.rekordy = w.rekordy || {};
     const byla = this.stan;
+    // One-player game ↔ two-player game: let go of everything while the messages still follow the old game's sides.
+    if ((byla?.strony ?? 1) !== (w.stan?.strony ?? 1)) this._puscWszystko();
     this.stan = w.stan ?? null;
     if (this.gracz === null && "gracze" in w) {
       const imie = (this._hass?.user?.name || "").toLowerCase();
@@ -530,7 +560,8 @@ class CurtainStudioGry extends HTMLElement {
     if (typeof s.boss === "number") liczby.push(`Boss <b>${s.boss} %</b>`);
     this.$("liczby").innerHTML = liczby.join("");
     this.$("nowy").hidden = !s.nowy_rekord;
-    this.$("strona-box").hidden = s.strony !== 2;
+    this.$("strona-box").hidden = s.strony !== 2 || !!this._przypisanie; // two pads: their sides instead
+    this.$("pady-box").hidden = s.strony !== 2 || !this._przypisanie;
     this.$("gracz-k-box").hidden = s.rekordy === false;
     const uzywa = new Set(this.gry.find((g) => g.id === s.gra)?.przyciski || []);
     this.shadowRoot.querySelectorAll(".ster [data-p]").forEach((b) => b.classList.toggle("nieuzywany", !uzywa.has(b.dataset.p)));
@@ -620,22 +651,37 @@ class CurtainStudioGry extends HTMLElement {
   }
 
   // ------------------------------------------------------------------ input
-  /** One source (keyboard, pad, touch stick, on-screen buttons) presses or releases; only changes go out. */
+  /** The side a source plays: one-player games 1, a pad with an assigned side that one, else this device's side. */
+  _stronaZrodla(zrodlo) {
+    if (this.stan?.strony !== 2) return 1;
+    const m = /^pad(\d)$/.exec(zrodlo);
+    return (m && this._przypisanie?.[m[1]]) || this.strona;
+  }
+  /** One source (keyboard, a pad, touch stick, on-screen buttons) presses or releases; only changes go out. */
   _ustaw(zrodlo, przycisk, wcisniety) {
-    const przed = Object.values(this._zrodla).some((s) => s.has(przycisk));
-    this._zrodla[zrodlo][wcisniety ? "add" : "delete"](przycisk);
-    const po = Object.values(this._zrodla).some((s) => s.has(przycisk));
+    const zmiany = this._trzymane.ustaw(zrodlo, przycisk, wcisniety, this._stronaZrodla(zrodlo));
     if (wcisniety) this._kioskZeruj();
-    this.shadowRoot.querySelectorAll(`.ster [data-p="${przycisk}"]`).forEach((b) => b.classList.toggle("on", po));
-    if (przed !== po && this.stan && !this._wybieram) {
-      const msg = { type: "curtain_studio/gra/wejscie", przycisk, wcisniety: po };
-      if (this.stan.strony === 2) msg.strona = this.strona; // one-player games: no side (older servers know none)
+    this._wyslijZmiany(zmiany, przycisk);
+  }
+  _wyslijZmiany(zmiany, przycisk = null) {
+    for (const p of new Set([przycisk, ...zmiany.map((z) => z.przycisk)])) {
+      if (p) this.shadowRoot.querySelectorAll(`.ster [data-p="${p}"]`).forEach((b) => b.classList.toggle("on", this._trzymane.trzyma(p)));
+    }
+    if (!this.stan || this._wybieram) return;
+    for (const z of zmiany) {
+      const msg = { type: "curtain_studio/gra/wejscie", przycisk: z.przycisk, wcisniety: z.wcisniety };
+      if (this.stan.strony === 2) msg.strona = z.strona; // one-player games: no side (older servers know none)
       this._wyslij(msg);
     }
   }
-  _puscWszystko(zrodla = Object.keys(this._zrodla)) {
-    for (const z of zrodla) for (const p of [...this._zrodla[z]]) this._ustaw(z, p, false);
-    if (zrodla.includes("dotyk")) this._joyKierunek = null;
+  /** Lets go of the given sources (none given: all of them). */
+  _puscWszystko(zrodla) {
+    this._wyslijZmiany(this._trzymane.pusc(zrodla));
+    if (!zrodla || zrodla.includes("dotyk")) this._joyKierunek = null;
+  }
+  /** Lets go of the pads in the given slots (none given: every pad). */
+  _puscPady(sloty) {
+    this._puscWszystko(sloty ? sloty.map((i) => `pad${i}`) : this._trzymane.zrodla().filter((z) => /^pad\d$/.test(z)));
   }
 
   _klawisz(ev) {
@@ -716,41 +762,88 @@ class CurtainStudioGry extends HTMLElement {
   }
 
   // -------------------------------------------------------------------- pad
-  _pad() {
-    const pady = navigator.getGamepads ? [...navigator.getGamepads()] : [];
-    return pady.find((p) => p && p.connected !== false) || null;
+  _pady() {
+    return polaczonePady(navigator.getGamepads ? navigator.getGamepads() : []);
   }
   _padStart() {
-    if (this._raf || document.visibilityState !== "visible" || !this._pad()) return;
+    if (this._raf || document.visibilityState !== "visible" || !this._pady().length) return;
     const krok = () => {
       this._raf = null;
       if (!this.isConnected || document.visibilityState !== "visible") return;
-      const pad = this._pad();
-      if (!pad) {
+      const lista = this._pady();
+      if (!lista.length) {
         this._padSprawdz();
         return;
       }
-      const etykieta = `Pad: ${pad.id}`;
-      if (this.$("pad").textContent !== etykieta) this.$("pad").textContent = etykieta;
-      const teraz = new Set();
-      for (const [i, p] of Object.entries(PAD)) if (pad.buttons[i]?.pressed) teraz.add(p);
-      const [ax = 0, ay = 0] = pad.axes || [];
-      if (ax < -0.5) teraz.add("lewo");
-      if (ax > 0.5) teraz.add("prawo");
-      if (ay < -0.5) teraz.add("gora");
-      if (ay > 0.5) teraz.add("dol");
-      for (const p of [...this._zrodla.pad]) if (!teraz.has(p)) this._ustaw("pad", p, false);
-      for (const p of teraz) if (!this._zrodla.pad.has(p)) this._ustaw("pad", p, true);
+      try {
+        this._padyZmiana(lista);
+        for (const { index, pad } of lista) {
+          const zrodlo = `pad${index}`; // every slot is its own source with its own side
+          const teraz = przyciskiPada(pad);
+          const bylo = this._trzymane.przyciski(zrodlo);
+          for (const p of bylo) if (!teraz.has(p)) this._ustaw(zrodlo, p, false);
+          for (const p of teraz) if (!bylo.has(p)) this._ustaw(zrodlo, p, true);
+        }
+      } catch (e) {
+        // One bad frame must not stop reading the pads (held buttons would stay pressed on the curtain).
+        if (!this._padBlad) console.warn("curtain_studio gry: pad", e);
+        this._padBlad = true;
+      }
       this._raf = requestAnimationFrame(krok);
     };
     this._raf = requestAnimationFrame(krok);
   }
+  /** Pads came, went or were swapped: new sides, labels, and the sources that lost their slot or side let go. */
+  _padyZmiana(lista, wymus = false) {
+    const klucz = lista.map((p) => `${p.index}:${p.id}`).join("|");
+    if (!wymus && klucz === this._padyKlucz) return;
+    this._padyKlucz = klucz;
+    const przed = new Map(this._trzymane.zrodla().map((z) => [z, this._stronaZrodla(z)]));
+    const bylo = this._przypisanie;
+    const w = przypiszStrony(lista, this._pamiecPadow, this._zamiana);
+    if (w) this._zapiszPady(w.pamiec);
+    this._przypisanie = w ? w.strony : null;
+    // Two pads → one in a two-player game: the pad left keeps its paddle – this device's side follows it, as the
+    // "Moja paletka" switch (back in the bar) then shows.
+    const zostal = this.stan?.strony === 2 ? stronaPozostalego(lista, bylo) : 0;
+    if (zostal && zostal !== this.strona) {
+      this.strona = zostal;
+      zapisz(KLUCZ_STRONA, String(zostal));
+    }
+    const sloty = new Set(lista.map((p) => `pad${p.index}`));
+    this._puscWszystko(doPuszczenia(przed, sloty, (z) => this._stronaZrodla(z)));
+    this._padyEtykiety(lista);
+    if (!this.$("konsola").hidden) this._odswiez();
+  }
+  _zapiszPady(pamiec) {
+    if (pamiec === this._pamiecPadow) return;
+    this._pamiecPadow = pamiec;
+    zapisz(KLUCZ_PADY, JSON.stringify(pamiec));
+  }
+  _padyEtykiety(lista) {
+    const el = this.$("pad");
+    const [A, B] = lista;
+    let tekst = "";
+    if (lista.length === 1) tekst = `Pad: ${nazwaPada(A.id)}`;
+    else if (lista.length > 1) tekst = `Pady: ${nazwaPada(A.id)} · ${nazwaPada(B.id)}${lista.length > 2 ? ` +${lista.length - 2}` : ""}`;
+    if (el.textContent !== tekst) el.textContent = tekst;
+    el.title = lista.map((p) => p.id).join("\n"); // full ids: vendor and product for diagnosis
+    const naStronie = (strona) => lista.find((p) => this._przypisanie?.[p.index] === strona);
+    for (const [id, strona, f] of [["pad-l", 1, (n) => `◀ ${n}`], ["pad-p", 2, (n) => `${n} ▶`]]) {
+      const pad = naStronie(strona);
+      this.$(id).textContent = pad ? f(nazwaPada(pad.id)) : "";
+      this.$(id).title = pad?.id || "";
+    }
+  }
   _padSprawdz() {
-    if (this._pad()) return;
-    this._puscWszystko(["pad"]);
+    if (this._pady().length) return;
+    this._puscPady();
     cancelAnimationFrame(this._raf);
     this._raf = null;
-    this.$("pad").textContent = "";
+    this._przypisanie = null;
+    this._padyKlucz = "";
+    this._padyEtykiety([]);
+    if (!this.$("konsola").hidden) this._odswiez();
   }
 }
 
