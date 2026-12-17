@@ -1,9 +1,10 @@
-"""Test komend WebSocket panelu „Gry” (`ws_gry.py`, 2.3.0+dk.6) – offline, z atrapami HA.
+"""Test komend WebSocket panelu „Gry” (`ws_gry.py`, 2.3.0+dk.10) – offline, z atrapami HA.
 
 Sprawdza: lista z grami, graczami i rekordami; start przekazuje poziom, tempo, gracza i `przy_koncu`; wejście,
 zakończenie i gracz są synchroniczne i przy nieznanej kurtynie odpowiadają błędem; subskrypcja wysyła paczkę od razu,
 przy sygnale gry i rekordów, a po zamknięciu odpina oba nasłuchy; dodanie gracza zapisuje, błąd = „invalid”; tylko
-usunięcie gracza wymaga admina. Walidacji schematów nie sprawdza (atrapa voluptuous) – to robi HA w fazie 8.
+usunięcie gracza wymaga admina; dk.10: `gra/menu` bez gry otwiera menu z ostatnią grą,
+przy grze odpowiada `trwa`. Walidacji schematów nie sprawdza (atrapa voluptuous) – to robi HA w fazie 8.
 
     python3 tests/test_kurtyna_ws_gry.py
 """
@@ -130,9 +131,18 @@ class Silnik:
         self.graj_args = None
         self.gracz = "-"
         self.strony: list = []
+        self.menu_args: list = []
 
     def stan_gry(self):
         return self.stan
+
+    @property
+    def gra_zajmuje(self):
+        return self.stan is not None
+
+    async def menu(self, ostatnia=None):
+        self.menu_args.append(ostatnia)
+        return 8
 
     async def graj(self, gra, **kw):
         self.graj_args = (gra, kw)
@@ -179,9 +189,17 @@ con = Polaczenie()
 async def main() -> None:
     await W.ws_gra_lista(hass, con, {"id": 1})
     w = con.wyniki.get(1) or {}
-    sprawdz([g["id"] for g in w.get("gry", [])] == ["waz", "cegly", "obrona", "pamiec", "paletki"]
+    sprawdz([g["id"] for g in w.get("gry", []) if not g["ukryta"]] == ["waz", "cegly", "obrona", "pamiec", "paletki"]
+            and [g["id"] for g in w["gry"] if g["ukryta"]] == ["menu"]
             and w["gracze"] == ["Gracz 1"] and w["rekordy"]["waz"]["normalny"][0]["wynik"] == 9 and w["stan"] is None,
-            "lista: gry, gracze, rekordy, stan None bez gry")
+            "lista: gry (menu ukryte), gracze, rekordy, stan None bez gry")
+    rek.ustaw_ostatnia({"gra": "paletki", "poziom": "latwy", "tempo": 150, "tryb": "dwoje"})
+    await W.ws_gra_menu(hass, con, {"id": 30})
+    sprawdz(con.wyniki.get(30) == {"serial": 8} and silnik.menu_args == [
+        {"gra": "paletki", "poziom": "latwy", "tempo": 150, "tryb": "dwoje"}], f"gra/menu bez gry: serial, ostatnia z rekordów "
+                                                                               f"({con.wyniki.get(30)}, {silnik.menu_args})")
+    await W.ws_gra_menu(hass, con, {"id": 31, "curtain": "XX"})
+    sprawdz(con.bledy.get(31, ("",))[0] == "invalid", "gra/menu: nieznana kurtyna → invalid")
     await W.ws_gra_start(hass, con, {"id": 2, "gra": "obrona", "poziom": "latwy", "tempo": 150, "gracz": "Gracz 1"})
     sprawdz(con.wyniki.get(2) == {"serial": 7} and silnik.graj_args == ("obrona", {
         "poziom": "latwy", "tempo": 150, "przy_koncu": ("przy_koncu", "obrona", "latwy"), "origin": "page",
@@ -192,6 +210,10 @@ async def main() -> None:
     sprawdz(silnik.graj_args[1]["gracz"] is None, "start: pusty gracz = gość (None)")
     await W.ws_gra_start(hass, con, {"id": 4, "gra": "waz", "poziom": "normalny", "tempo": 100, "curtain": "XX"})
     sprawdz(con.bledy.get(4, ("",))[0] == "invalid", "start: nieznana kurtyna → invalid")
+    przed = silnik.graj_args
+    await W.ws_gra_start(hass, con, {"id": 23, "gra": "menu", "poziom": "normalny", "tempo": 100})
+    sprawdz(con.bledy.get(23, ("",))[0] == "invalid" and silnik.graj_args is przed,
+            f"start: ukryta gra (menu) → invalid, silnik nie startuje ({con.bledy.get(23)})")
 
     W.ws_gra_wejscie(hass, con, {"id": 5, "przycisk": "lewo", "wcisniety": True})
     sprawdz(con.wyniki.get(5) == {"ok": False} and silnik.wejscia == [("lewo", True)], "wejście bez gry → ok False")
@@ -203,6 +225,8 @@ async def main() -> None:
     sprawdz(silnik.strony == [1, 1], f"wejście bez strony → strona 1 ({silnik.strony})")
     W.ws_gra_wejscie(hass, con, {"id": 22, "przycisk": "gora", "wcisniety": True, "strona": 2})
     sprawdz(con.wyniki.get(22) == {"ok": True} and silnik.strony[-1] == 2, f"wejście ze stroną 2 ({silnik.strony})")
+    await W.ws_gra_menu(hass, con, {"id": 32})
+    sprawdz(con.wyniki.get(32) == {"trwa": True} and len(silnik.menu_args) == 1, "gra/menu przy trwającej grze → trwa")
     W.ws_gra_zakoncz(hass, con, {"id": 8})
     W.ws_gra_gracz(hass, con, {"id": 9, "gracz": None})
     sprawdz(con.wyniki.get(8) == {"ok": True} and con.wyniki.get(9) == {"ok": True} and silnik.gracz is None,
@@ -229,7 +253,8 @@ async def main() -> None:
     await W.ws_gra_gracz_usun(hass, con, {"id": 13, "imie": "Gracz 2"})
     sprawdz(con.wyniki.get(13) == {"gracze": ["Gracz 1"]} and len(ZAPISY) == 2, "usunięcie gracza zapisuje")
     admin = [f.typ for f in W.GRY_WS if getattr(f, "admin", False)]
-    sprawdz(admin == ["curtain_studio/gra/gracz_usun"] and len(W.GRY_WS) == 8,
+    sprawdz(admin == ["curtain_studio/gra/gracz_usun"] and len(W.GRY_WS) == 9
+            and "curtain_studio/gra/menu" in [f.typ for f in W.GRY_WS],
             f"tylko usunięcie gracza wymaga admina ({admin})")
 
 

@@ -1,7 +1,10 @@
-"""Websocket API for the "Gry" panel (qvc00 fork, 2.3.0+dk.8): games, start, buttons, end, player, records.
+"""Websocket API for the "Gry" panel (qvc00 fork, 2.3.0+dk.10): games, start, menu, buttons, end, player, records.
 
 `gra/start` takes an optional `tryb` (Paletki: komputer / dwoje); `gra/wejscie` takes an optional `strona` (1 or 2,
 default 1 – older panels send none), so two phones can each play one side of a two-player game.
+
+`gra/menu` (dk.10) opens the games menu on the curtain when nothing plays – for an external pad hub (e.g. a service
+reading Bluetooth pads that sends `gra/wejscie`): Start on a pad opens the menu, the pad picks the game.
 
 Open to every signed-in user (only removing a player needs an admin). Buttons go through a synchronous command: no
 event bus and no recorder rows, nothing runs in a new task. Game state reaches the panel through `gra/subscribe`
@@ -17,7 +20,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .const import DOMAIN, SIGNAL_GRA, SIGNAL_REKORDY
-from .gry import PRZYCISKI, lista_gier
+from .gry import GRY, PRZYCISKI, lista_gier
 from .rekordy import MAX_IMIE
 from .ws import _engine, _guard
 
@@ -70,6 +73,9 @@ async def ws_gra_lista(hass, connection, msg):
 async def ws_gra_start(hass, connection, msg):
     from . import przy_koncu_dla  # noqa: PLC0415
 
+    cls = GRY.get(msg["gra"])
+    if cls is not None and cls.ukryta:  # dk.10: the menu only through gra/menu (it checks for a running game)
+        raise ValueError(f"{msg['gra']}: not a game to start, use gra/menu")
     engine = _engine(hass, msg.get("curtain"))
     serial = await engine.graj(
         msg["gra"],
@@ -81,6 +87,18 @@ async def ws_gra_start(hass, connection, msg):
         tryb=msg.get("tryb"),
     )
     return {"serial": serial}
+
+
+@websocket_api.websocket_command({vol.Required("type"): "curtain_studio/gra/menu", CURTAIN: vol.Any(str, None)})
+@websocket_api.async_response
+@_guard
+async def ws_gra_menu(hass, connection, msg):
+    """The games menu on the curtain, the last game's tile chosen; `{"trwa": true}` while a game (or the menu) is
+    on or starting – nothing changes then."""
+    engine = _engine(hass, msg.get("curtain"))
+    if engine.gra_zajmuje:
+        return {"trwa": True}
+    return {"serial": await engine.menu(_rekordy(hass).ostatnia)}
 
 
 @websocket_api.websocket_command(
@@ -174,6 +192,7 @@ async def ws_gra_gracz_usun(hass, connection, msg):
 GRY_WS = (
     ws_gra_lista,
     ws_gra_start,
+    ws_gra_menu,
     ws_gra_wejscie,
     ws_gra_zakoncz,
     ws_gra_gracz,

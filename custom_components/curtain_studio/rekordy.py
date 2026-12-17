@@ -1,4 +1,4 @@
-"""Rekordy gier i lista graczy (qvc00 fork, 2.3.0+dk.6) – czysta logika, bez Home Assistanta.
+"""Rekordy gier, lista graczy i ostatnia gra (qvc00 fork, 2.3.0+dk.10) – czysta logika, bez Home Assistanta.
 
 Zapis do `.storage/curtain_studio.gry` robi `__init__.py` (Store, zapis z opóźnieniem). Rekord jest osobny dla każdej
 gry, poziomu i gracza; gra bez wybranego gracza zapisuje się pod „Gość”. Usunięcie gracza z listy zostawia jego rekordy.
@@ -6,7 +6,11 @@ gry, poziomu i gracza; gra bez wybranego gracza zapisuje się pod „Gość”. 
 Imię spoza listy graczy (np. z usługi play_game) liczy się jako „Gość” – nikt bez admina nie dopisze do tabeli imienia,
 którego potem nie da się usunąć; w każdej grze i na każdym poziomie zostaje najwyżej MAX_WPISOW najlepszych wyników.
 
-Format danych: {"wersja": 1, "gracze": [imię…], "rekordy": {gra: {poziom: {gracz: {"wynik": n, "kiedy": "RRRR-MM-DD"}}}}}
+Ostatnia gra (dk.10): {gra, poziom, tempo, tryb} ostatniej włączonej gry poza menu – menu na kurtynie zaznacza jej
+kafel i bierze jej poziom i tempo. Stary plik bez pola = brak ostatniej.
+
+Format danych: {"wersja": 1, "gracze": [imię…], "rekordy": {gra: {poziom: {gracz: {"wynik": n, "kiedy": "RRRR-MM-DD"}}}},
+"ostatnia": {"gra", "poziom", "tempo", "tryb"} | null}
 """
 
 from __future__ import annotations
@@ -18,6 +22,25 @@ GOSC = "Gość"
 MAX_GRACZY = 10
 MAX_IMIE = 20
 MAX_WPISOW = 20
+POZIOMY = ("latwy", "normalny")
+TEMPA = (100, 150)
+
+
+def _ostatnia(o: Any) -> dict[str, Any] | None:
+    """Ostatnia gra z pliku albo z silnika; zepsuta = None, wartości spoza list = domyślne."""
+    if not isinstance(o, dict) or not isinstance(o.get("gra"), str) or not o["gra"]:
+        return None
+    try:
+        tempo = int(o.get("tempo") or 100)
+    except (TypeError, ValueError):
+        tempo = 100
+    tryb = o.get("tryb")
+    return {
+        "gra": o["gra"],
+        "poziom": o.get("poziom") if o.get("poziom") in POZIOMY else "normalny",
+        "tempo": tempo if tempo in TEMPA else 100,
+        "tryb": tryb if isinstance(tryb, str) and tryb else None,
+    }
 
 
 class Rekordy:
@@ -42,6 +65,16 @@ class Rekordy:
                     except (TypeError, ValueError, KeyError):
                         continue  # zepsuty wpis w pliku – pomijamy, reszta zostaje
                     self._rekordy.setdefault(str(gra), {}).setdefault(str(poziom), {})[str(gracz)] = wpis
+        self.ostatnia: dict[str, Any] | None = _ostatnia(dane.get("ostatnia"))
+
+    # ------------------------------------------------------------- ostatnia gra
+    def ustaw_ostatnia(self, ostatnia: dict[str, Any]) -> bool:
+        """Ostatnia włączona gra; True, gdy się zmieniła (wtedy zapis)."""
+        nowa = _ostatnia(ostatnia)
+        if nowa is None or nowa == self.ostatnia:
+            return False
+        self.ostatnia = nowa
+        return True
 
     # ------------------------------------------------------------------ gracze
     def gracze(self) -> list[str]:
@@ -98,4 +131,9 @@ class Rekordy:
 
     def dane(self) -> dict[str, Any]:
         """Kopia do zapisu w Store."""
-        return {"wersja": 1, "gracze": list(self._gracze), "rekordy": copy.deepcopy(self._rekordy)}
+        return {
+            "wersja": 1,
+            "gracze": list(self._gracze),
+            "rekordy": copy.deepcopy(self._rekordy),
+            "ostatnia": copy.deepcopy(self.ostatnia),
+        }
