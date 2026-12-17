@@ -210,6 +210,10 @@ async def main() -> None:
     sprawdz(silnik.graj_args[1]["gracz"] is None, "start: pusty gracz = gość (None)")
     await W.ws_gra_start(hass, con, {"id": 4, "gra": "waz", "poziom": "normalny", "tempo": 100, "curtain": "XX"})
     sprawdz(con.bledy.get(4, ("",))[0] == "invalid", "start: nieznana kurtyna → invalid")
+    przed = silnik.graj_args
+    await W.ws_gra_start(hass, con, {"id": 23, "gra": "menu", "poziom": "normalny", "tempo": 100})
+    sprawdz(con.bledy.get(23, ("",))[0] == "invalid" and silnik.graj_args is przed,
+            f"start: ukryta gra (menu) → invalid, silnik nie startuje ({con.bledy.get(23)})")
 
     W.ws_gra_wejscie(hass, con, {"id": 5, "przycisk": "lewo", "wcisniety": True})
     sprawdz(con.wyniki.get(5) == {"ok": False} and silnik.wejscia == [("lewo", True)], "wejście bez gry → ok False")

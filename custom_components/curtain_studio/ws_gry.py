@@ -20,7 +20,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .const import DOMAIN, SIGNAL_GRA, SIGNAL_REKORDY
-from .gry import PRZYCISKI, lista_gier
+from .gry import GRY, PRZYCISKI, lista_gier
 from .rekordy import MAX_IMIE
 from .ws import _engine, _guard
 
@@ -73,6 +73,9 @@ async def ws_gra_lista(hass, connection, msg):
 async def ws_gra_start(hass, connection, msg):
     from . import przy_koncu_dla  # noqa: PLC0415
 
+    cls = GRY.get(msg["gra"])
+    if cls is not None and cls.ukryta:  # dk.10: the menu only through gra/menu (it checks for a running game)
+        raise ValueError(f"{msg['gra']}: not a game to start, use gra/menu")
     engine = _engine(hass, msg.get("curtain"))
     serial = await engine.graj(
         msg["gra"],
